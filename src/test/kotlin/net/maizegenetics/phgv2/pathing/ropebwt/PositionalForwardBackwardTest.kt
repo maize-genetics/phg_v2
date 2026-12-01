@@ -99,4 +99,35 @@ class PositionalForwardBackwardTest {
                 "posterior at position $position, state $state")
         }
     }
+
+    @Test
+    fun testForEachPosteriorMatchesRun() {
+        // Three parents, diploid, over positions with varying transitions and emissions.
+        val nParents = 3
+        val nStates = nParents * nParents
+        val nPositions = 12
+        val lnNoSwitch = DoubleArray(nPositions) { ln(0.7 + 0.02 * it) }
+        val lnSwitch = DoubleArray(nPositions) { ln((0.3 - 0.02 * it) / (nParents - 1)) }
+        val lnEmissions = Array(nPositions) { position ->
+            DoubleArray(nStates) { state -> -50.0 - 2.0 * ((state * 7 + position * 3) % 5) }
+        }
+        val initial = DoubleArray(nStates) { 1.0 / nStates }
+        fun model() = PositionalForwardBackward(nStates, nPositions, initial,
+            SwitchTransitionStep(nParents, true, lnNoSwitch, lnSwitch)) { lnEmissions[it].copyOf() }
+
+        val expected = model().run()
+        val seen = BooleanArray(nPositions)
+        var previous = nPositions
+        val logLikelihood = model().forEachPosterior { position, posterior ->
+            assertEquals(previous - 1, position, "positions arrive from the last to the first")
+            previous = position
+            seen[position] = true
+            for (state in 0 until nStates) {
+                assertEquals(expected.posteriorStateProbabilities[position][state], posterior[state], 1e-12,
+                    "posterior at position $position, state $state")
+            }
+        }
+        assertEquals(expected.logLikelihood, logLikelihood, 1e-9)
+        assertEquals(nPositions, seen.count { it })
+    }
 }

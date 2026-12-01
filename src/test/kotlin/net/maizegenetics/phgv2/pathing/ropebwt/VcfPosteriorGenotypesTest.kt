@@ -54,7 +54,8 @@ class VcfPosteriorGenotypesTest {
         }
         walk(0, 1.0)
 
-        val result = posteriorForSample(k, IntArray(n) { it * 100 }, { ln[it] }, stay, switch)
+        val result = posteriorForSample(k, IntArray(n) { it * 100 }, { ln[it].copyOf() },
+            DoubleArray(n) { kotlin.math.ln(stay[it]) }, DoubleArray(n) { kotlin.math.ln(switch[it]) })
         for (i in 0 until n) {
             val got = DoubleArray(nStates)
             for (j in result.offsets[i] until result.offsets[i + 1]) got[result.states[j]] = result.probs[j].toDouble()

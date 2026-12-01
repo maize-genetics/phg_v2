@@ -17,7 +17,6 @@ import java.util.Locale
 import java.util.concurrent.Callable
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
-import kotlin.math.exp
 
 /**
  * PROTOTYPE: genotypes from the posterior over founder pairs, rather than from the single Viterbi path.
@@ -59,13 +58,11 @@ fun imputeFounderPosteriors(
             val distances = stepDistances(sites.positions)
             val (lnNoSwitch, lnSwitch) = transitionLogsByDistance(
                 distances, parameters.probSwitch, parameters.probSwitchDistance, sites.nFounders)
-            val stay = DoubleArray(sites.nSites) { exp(lnNoSwitch[it]) }
-            val switch = DoubleArray(sites.nSites) { exp(lnSwitch[it]) }
             val futures = sites.sampleNames.indices.map { sampleIndex ->
                 pool.submit(Callable {
                     val emission = VcfGenotypeEmissionProbability(sites, sampleIndex, parameters.probCorrect)
                     posteriorForSample(sites.nFounders, sites.positions, emission::getDiploidEmissionProbabilityArray,
-                        stay, switch)
+                        lnNoSwitch, lnSwitch)
                 })
             }
             futures.forEachIndexed { sampleIndex, future ->
@@ -83,84 +80,36 @@ fun imputeFounderPosteriors(
 }
 
 /**
- * One haploid switch step applied along both haplotypes of a K x K vector, in place through [scratch]:
- * h(a -> c) is [stay] for c == a and [switch] otherwise, so for each row the step is
- * `stay * v + switch * (rowSum - v)`. The diploid transition at F = 0 is the Kronecker product of two such
- * steps, and it is symmetric, so the same function serves the forward and the backward pass.
+ * The posterior over ordered founder pairs at every marker of one contig for one sample, kept sparse.
+ *
+ * The forward-backward pass is [PositionalForwardBackward] with a diploid [SwitchTransitionStep] -- the same
+ * per-haplotype switch the diploid Viterbi uses -- and uniform initial probabilities, as the Viterbi path has.
+ * [PositionalForwardBackward.forEachPosterior] keeps only the forward table, and each posterior is reduced
+ * to its few likely states as it arrives, so the full posterior table is never held.
+ *
+ * @param lnNoSwitch per-marker log probability that one haplotype stays on its founder, from
+ *   [transitionLogsByDistance]
+ * @param lnSwitch per-marker log probability that one haplotype switches to one particular other founder
  */
-private fun switchStep(k: Int, vector: DoubleArray, out: DoubleArray, scratch: DoubleArray, stay: Double, switch: Double) {
-    for (a in 0 until k) {
-        var sum = 0.0
-        val base = a * k
-        for (b in 0 until k) sum += vector[base + b]
-        for (d in 0 until k) scratch[base + d] = stay * vector[base + d] + switch * (sum - vector[base + d])
-    }
-    val columnSums = DoubleArray(k)
-    for (a in 0 until k) {
-        val base = a * k
-        for (d in 0 until k) columnSums[d] += scratch[base + d]
-    }
-    for (c in 0 until k) {
-        val base = c * k
-        for (d in 0 until k) out[base + d] = stay * scratch[base + d] + switch * (columnSums[d] - scratch[base + d])
-    }
-}
-
-private fun scaledEmission(lnEmission: DoubleArray, out: DoubleArray) {
-    val max = lnEmission.max()
-    for (i in out.indices) out[i] = exp(lnEmission[i] - max)
-}
-
 fun posteriorForSample(
     k: Int,
     positions: IntArray,
     lnEmission: (Int) -> DoubleArray,
-    stay: DoubleArray,
-    switch: DoubleArray
+    lnNoSwitch: DoubleArray,
+    lnSwitch: DoubleArray
 ): SparsePosterior {
     val n = positions.size
     val nStates = k * k
-    val forward = Array(n) { DoubleArray(nStates) }
-    val emission = DoubleArray(nStates)
-    val scratch = DoubleArray(nStates)
-
-    scaledEmission(lnEmission(0), emission)
-    var total = 0.0
-    for (s in 0 until nStates) { forward[0][s] = emission[s] / nStates; total += forward[0][s] }
-    for (s in 0 until nStates) forward[0][s] /= total
-    for (i in 1 until n) {
-        switchStep(k, forward[i - 1], forward[i], scratch, stay[i], switch[i])
-        scaledEmission(lnEmission(i), emission)
-        total = 0.0
-        for (s in 0 until nStates) { forward[i][s] *= emission[s]; total += forward[i][s] }
-        for (s in 0 until nStates) forward[i][s] /= total
-    }
-
-    // Backward, turning each forward row into the posterior as it goes and sparsifying it.
     val keptStates = arrayOfNulls<IntArray>(n)
     val keptProbs = arrayOfNulls<FloatArray>(n)
-    var backward = DoubleArray(nStates) { 1.0 }
-    val weighted = DoubleArray(nStates)
-    val next = DoubleArray(nStates)
-    for (i in n - 1 downTo 0) {
-        if (i < n - 1) {
-            scaledEmission(lnEmission(i + 1), emission)
-            for (s in 0 until nStates) weighted[s] = emission[s] * backward[s]
-            switchStep(k, weighted, next, scratch, stay[i + 1], switch[i + 1])
-            var sum = 0.0
-            for (s in 0 until nStates) sum += next[s]
-            for (s in 0 until nStates) next[s] /= sum
-            backward = next.copyOf()
+    // A SwitchTransitionStep holds a working buffer, so each sample gets its own.
+    PositionalForwardBackward(nStates, n, DoubleArray(nStates) { 1.0 / nStates },
+        SwitchTransitionStep(k, true, lnNoSwitch, lnSwitch), lnEmission)
+        .forEachPosterior { marker, posterior ->
+            val (states, probs) = sparsify(posterior)
+            keptStates[marker] = states
+            keptProbs[marker] = probs
         }
-        val posterior = forward[i]
-        var sum = 0.0
-        for (s in 0 until nStates) { posterior[s] *= backward[s]; sum += posterior[s] }
-        for (s in 0 until nStates) posterior[s] /= sum
-        val (states, probs) = sparsify(posterior)
-        keptStates[i] = states
-        keptProbs[i] = probs
-        forward[i] = DoubleArray(0) // free the row
-    }
 
     val offsets = IntArray(n + 1)
     for (i in 0 until n) offsets[i + 1] = offsets[i] + keptStates[i]!!.size
