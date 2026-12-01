@@ -165,6 +165,18 @@ class ImputeVcfFromVcfTest {
         }
     }
 
+    @Test
+    fun theOutputDeclaresTheDensePanelsContigs(@TempDir dir: File) {
+        // Without ##contig lines bcftools warns at every contig and cannot convert the output to BCF.
+        val out = File(dir, "imputed.vcf")
+        assertEquals(0, run(out).statusCode)
+        fun contigs(vcf: File) = VCFFileReader(vcf, false).use { reader ->
+            reader.fileHeader.contigLines.map { "${it.id}:${it.genericFields["length"]}" }
+        }
+        assertEquals(listOf("chr1:3000000", "chr2:1000000"), contigs(File(densePanelVcf)))
+        assertEquals(contigs(File(densePanelVcf)), contigs(out), "the dense panel's contigs, in its order")
+    }
+
     // ------------------------------------------------------------------ validation
 
     @Test
