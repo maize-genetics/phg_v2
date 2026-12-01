@@ -158,8 +158,14 @@ written, unless you add `--bed-dir`.
 
 #### Tuning the probabilities
 
-The defaults work well in our tests, and accuracy changes very little
-across a wide range of values (see
+The defaults work well for samples descended from founders in the panel,
+such as F2s, RILs and hybrids, and accuracy there changes very little
+across a wide range of values. Diverse or outbred samples, which have no
+close relative in the panel, are different: each is a fine mosaic of
+panel founders, and the defaults hold the path on one founder for too
+long. For such samples, try `--prob-correct 0.995` and `--prob-switch`
+between `0.1` and `0.5`. In a cassava test this cut the genotype error
+from 20.7% to 17.6% (see
 [How well does it work?](#how-well-does-it-work)).
 
 * `--prob-switch` controls how readily the path changes founders.
@@ -200,6 +206,12 @@ single allele:
 
 So a sample whose founders are one homozygous and one heterozygous at a
 site is written as a half call, such as `1/.`.
+
+The output header declares the contigs the high-density panel declares
+in its `##contig` lines. A panel without them gives an output without
+them, and bcftools then warns about every contig and cannot convert the
+output to BCF; add the lines to the panel (for example with
+`bcftools reheader --fai`) to avoid that.
 
 !!! note
     Records are copied from the high-density panel, including its `INFO`
@@ -392,6 +404,28 @@ Nearly all the remaining errors lie within 2 Mb of a crossover, where
 its exact position falls between markers. Raising the genotyping error
 to 5% and the missing calls to 15% cost less than 0.05 percentage
 points. Imputing all 200 samples took about 10 seconds.
+
+### A diverse panel: cassava
+
+We also imputed real cassava accessions from a panel of 82 phased
+haplotypes (40 diploid accessions and 2 single haplotypes). Each
+accession was imputed from its genotypes at the 2,938 DArTag marker
+positions, with its own two haplotypes removed from the panel, and
+scored at 1 million random sites of the panel.
+
+| Settings | Genotype error |
+|---|---|
+| Defaults (`--prob-correct 0.98`, `--prob-switch 1e-4`) | 20.7% |
+| `--prob-correct 0.995`, `--prob-switch 0.5` | 17.6% |
+
+The error is much higher than for the maize populations because most
+accessions have no close relative in the panel. It ranged from about
+2.5% for accessions with a near-identical relative in the panel to over
+40% for the most distinct ones. With 50,000 common SNPs instead of the
+DArTag markers, the error at the tuned settings fell to 13.2%, and to
+2.2% at SNP sites alone. Most of the remaining error was at sites with
+a deletion or insertion allele, where the panel's own calls are less
+consistent.
 
 !!! warning "Founders missing from the panel"
     The method can only assign founders that are in the panel. Where a

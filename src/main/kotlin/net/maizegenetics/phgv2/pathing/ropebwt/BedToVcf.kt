@@ -16,6 +16,7 @@ import htsjdk.variant.variantcontext.VariantContextBuilder
 import htsjdk.variant.variantcontext.writer.Options
 import htsjdk.variant.variantcontext.writer.VariantContextWriterBuilder
 import htsjdk.variant.vcf.VCFFileReader
+import htsjdk.variant.vcf.VCFHeaderLine
 import net.maizegenetics.phgv2.cli.logCommand
 import net.maizegenetics.phgv2.utils.createGenericHeader
 import org.apache.logging.log4j.LogManager
@@ -210,6 +211,7 @@ class BedToVcf : CliktCommand(help = "Compose imputed founder paths (BED) into a
      *
      * An [outputFile] whose name ends in `gz` is written block-compressed (BGZF, as bgzip writes it),
      * so it can be indexed with tabix; any other name is written as plain text. No index is written.
+     * The output header declares the contigs [panelVcf] declares (its `##contig` lines, in its order).
      *
      * With [sampleVcf], each sample's own full calls are written over the composed genotypes, and
      * every genotype carries `FORMAT/SRC`; see [SampleCallOverlay]. The samples written are then those
@@ -234,8 +236,13 @@ class BedToVcf : CliktCommand(help = "Compose imputed founder paths (BED) into a
             .setOutputFileType(outputType)
             .setOption(Options.ALLOW_MISSING_FIELDS_IN_HEADER)
             .build().use { writer ->
-                writer.writeHeader(createGenericHeader(samples,
-                    if (overlay == null) emptySet() else setOf(SampleCallOverlay.sourceHeaderLine)))
+                // The panel's ##contig lines carry over, in the panel's order: without them bcftools
+                // warns at every contig and cannot write the output as BCF. A panel that declares none
+                // gives an output that declares none.
+                val contigLines = VCFFileReader(panelVcf, false).use { it.fileHeader.contigLines }
+                val extraLines = contigLines.toSet<VCFHeaderLine>() +
+                        (if (overlay == null) emptySet() else setOf(SampleCallOverlay.sourceHeaderLine))
+                writer.writeHeader(createGenericHeader(samples, extraLines))
                 VCFFileReader(panelVcf, false).use { reader ->
                     for (variant in reader) {
                         val genotypes = if (overlay == null) composeGenotypes(variant, paths, samples)
