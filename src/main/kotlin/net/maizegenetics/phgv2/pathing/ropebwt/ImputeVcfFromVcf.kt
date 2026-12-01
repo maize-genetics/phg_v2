@@ -137,9 +137,39 @@ class ImputeVcfFromVcf : CliktCommand(help = "Impute a higher-density VCF for th
         .default(1)
         .validate { require(it > 0) { "threads must be positive" } }
 
+    val genotypeMethod by option(help = "PROTOTYPE. How genotypes are composed: 'viterbi' copies the two " +
+            "founders of the single best path; 'posterior' writes the most probable genotype under the " +
+            "forward-backward posterior over founder pairs, interpolated between markers, with FORMAT/PP. " +
+            "Default = viterbi")
+        .choice("viterbi", "posterior")
+        .default("viterbi")
+
+    val writeGenotypeProbabilities by option(help = "PROTOTYPE. With --genotype-method posterior, also " +
+            "write FORMAT/GP (the probability of every genotype, 0 to 1, in VCF genotype order) and " +
+            "FORMAT/DS (the expected count of each ALT allele). These add one value per possible genotype " +
+            "and one per ALT allele to every genotype, so the output grows. Default = false")
+        .flag()
+
     override fun run() {
         logCommand(this)
         requireFoundersPresentInDensePanel()
+
+        if (writeGenotypeProbabilities && genotypeMethod != "posterior") throw UsageError(
+            "--write-genotype-probabilities requires --genotype-method posterior")
+
+        if (genotypeMethod == "posterior") {
+            if (keepSampleCalls) throw UsageError("--keep-sample-calls is not supported with --genotype-method posterior")
+            if (pathType != "diploid") throw UsageError("--genotype-method posterior supports --path-type diploid only")
+            val parameters = VcfPathParameters(pathType = pathType, probCorrect = probCorrect,
+                probSwitch = probSwitch, probSwitchDistance = probSwitchDistance,
+                contigsToUse = ImputePathFromVcf().buildContigSet(contigsToUse),
+                extendToContigEnds = extendToContigEnds, threads = threads)
+            val (posteriors, founderNames) = imputeFounderPosteriors(File(toImputeVcf), File(panelVcf), parameters, myLogger)
+            if (posteriors.isEmpty()) throw UsageError("No posteriors could be computed: the two VCFs shared no sites.")
+            writePosteriorVcf(File(highDensityPanelVcf), posteriors, founderNames, File(outputFile),
+                extendToContigEnds, writeGenotypeProbabilities, myLogger)
+            return
+        }
 
         val pathFinder = ImputePathFromVcf()
         val parameters = VcfPathParameters(
