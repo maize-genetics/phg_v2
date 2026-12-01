@@ -118,9 +118,10 @@ class ImputeBinProbabilities: CliktCommand(help = "Calculate posterior haplotype
         .default("")
 
     val pavThreshold by option(help = "A founder whose anchor presence in a window is at or below " +
-            "this fraction is treated as absent there, for --presence-file. Default = 0.02.")
+            "this fraction is treated as absent there, for --presence-file. Between 0.0 and 1.0.  Default = 0.02.")
         .double()
         .default(0.02)
+        .validate { require(it in 0.0..1.0) { "pav-threshold must be between 0 and 1" } }
 
     val pavDamping by option(help = "Strength of the presence/absence correction, 0 to 1. A value of 0 gives " +
             "no correction. A value of 1 is full correction: when one founder is absent, the probability of a homozygote " +
@@ -136,6 +137,7 @@ class ImputeBinProbabilities: CliktCommand(help = "Calculate posterior haplotype
     val binSize by option(help = "The size of the bin used for imputation.")
         .int()
         .default(256)
+        .validate { require(it > 0.0) { "bin size must be > 0" } }
 
     val contigsToUse by option(help = "A list of contigs to be imputed. If no list is supplied, all contigs in the ps4g" +
             " file will be imputed. The value can be a comma-separated list or a file containing the list," +

@@ -11,7 +11,7 @@ import kotlin.math.ln
 fun interface TransitionStep {
     /**
      * Multiplies [vector] by the transition for the step from `position - 1` into [position] and
-     * writes the result to [out]: when [forward] is true, `out[to] = sum over from of vector[from]
+     * writes the result to [out]. When [forward] is true, `out[to] = sum over from of vector[from]
      * T(from, to)`; when false, `out[from] = sum over to of T(from, to) vector[to]`. [out] and
      * [vector] are distinct arrays of length numberOfStates.
      */
