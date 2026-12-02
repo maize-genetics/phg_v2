@@ -119,6 +119,15 @@ class ImputeVcfFromVcfTest {
     }
 
     @Test
+    fun bedDirIsRefusedWithPosteriorGenotypes(@TempDir dir: File) {
+        val out = File(dir, "imputed.vcf")
+        val result = run(out, "--genotype-method posterior --bed-dir ${File(dir, "beds").absolutePath}")
+        assertEquals(1, result.statusCode)
+        assertTrue(result.stderr.contains("--bed-dir is not supported"), result.stderr)
+        assertFalse(out.exists(), "nothing is written")
+    }
+
+    @Test
     fun theChainedCommandMatchesRunningTheTwoStepsSeparately(@TempDir dir: File) {
         // The chained form must be a shortcut, not a second implementation. Run the two commands by
         // hand through a BED on disk and compare against the in-memory chain.

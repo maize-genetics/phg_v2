@@ -160,6 +160,8 @@ class ImputeVcfFromVcf : CliktCommand(help = "Impute a higher-density VCF for th
         if (genotypeMethod == "posterior") {
             if (keepSampleCalls) throw UsageError("--keep-sample-calls is not supported with --genotype-method posterior")
             if (pathType != "diploid") throw UsageError("--genotype-method posterior supports --path-type diploid only")
+            if (bedDir.isNotBlank()) throw UsageError("--bed-dir is not supported with --genotype-method posterior, " +
+                "which does not build founder paths")
             val parameters = VcfPathParameters(pathType = pathType, probCorrect = probCorrect,
                 probSwitch = probSwitch, probSwitchDistance = probSwitchDistance,
                 contigsToUse = ImputePathFromVcf().buildContigSet(contigsToUse),
