@@ -288,6 +288,32 @@ This changes the output in three ways:
 In the cassava test the posterior method lowered the genotype error on
 every marker set (see [A diverse panel: cassava](#a-diverse-panel-cassava)).
 
+The posterior method writes a genotype wherever it can, rather than a
+no-call, and leaves the choice between missing and wrong calls to you.
+`PP` tracks accuracy closely, so to trade calls for accuracy, set the
+genotypes below a `PP` threshold to missing, for example with bcftools:
+
+```shell
+bcftools +setGT imputed.vcf.gz -Oz -o imputed_pp70.vcf.gz -- \
+    -t q -n . -i 'FMT/PP<0.7'
+```
+
+(bcftools needs the `##contig` lines described under [Output](#output).)
+In the cassava test, with each accession left out of the panel:
+
+| Calls set to missing | DArTag markers: missing | DArTag markers: error | 50,000 common SNPs: missing | 50,000 common SNPs: error |
+|---|---|---|---|---|
+| none | 0% | 15.3% | 0% | 12.0% |
+| `PP` < 0.5 | 6.1% | 12.5% | 2.1% | 10.9% |
+| `PP` < 0.7 | 21.0% | 7.3% | 9.7% | 7.8% |
+| `PP` < 0.9 | 42.3% | 3.4% | 19.7% | 4.9% |
+
+Where the most probable founder pair includes a founder with no call,
+the genotype comes from the next most probable pairs. These calls are
+less accurate (about 35% error in the cassava test), but they make up
+under 1% of sites and most have a low `PP`, so a `PP` threshold removes
+them along with the other uncertain calls.
+
 The posterior method supports `--path-type diploid` only, and cannot be
 combined with `--keep-sample-calls` or `--bed-dir`, since it does not
 build founder paths. Its memory use differs from the default; see
