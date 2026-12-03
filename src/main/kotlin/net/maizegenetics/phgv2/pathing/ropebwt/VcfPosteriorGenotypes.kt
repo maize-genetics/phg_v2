@@ -7,6 +7,7 @@ import htsjdk.variant.variantcontext.VariantContextBuilder
 import htsjdk.variant.variantcontext.writer.Options
 import htsjdk.variant.variantcontext.writer.VariantContextWriterBuilder
 import htsjdk.variant.vcf.VCFFileReader
+import htsjdk.variant.vcf.VCFHeaderLine
 import htsjdk.variant.vcf.VCFFormatHeaderLine
 import htsjdk.variant.vcf.VCFHeaderLineCount
 import htsjdk.variant.vcf.VCFHeaderLineType
@@ -190,12 +191,12 @@ fun writePosteriorVcf(
         .setOutputFileType(outputType)
         .setOption(Options.ALLOW_MISSING_FIELDS_IN_HEADER)
         .build().use { writer ->
-            val extraLines = if (!writeProbabilities) setOf(ppLine) else setOf(ppLine,
+            val formatLines = if (!writeProbabilities) setOf(ppLine) else setOf(ppLine,
                 VCFFormatHeaderLine("GP", VCFHeaderLineCount.G, VCFHeaderLineType.Float,
                     "Genotype posterior probabilities in the range 0 to 1, in the VCF genotype order"),
                 VCFFormatHeaderLine("DS", VCFHeaderLineCount.A, VCFHeaderLineType.Float,
                     "Expected count of each ALT allele (dosage), from the genotype posterior probabilities"))
-            writer.writeHeader(createGenericHeader(samples, extraLines))
+            writer.writeHeader(createGenericHeader(samples, outputContigLines(panelVcf, logger).toSet<VCFHeaderLine>() + formatLines))
             VCFFileReader(panelVcf, false).use { reader ->
                 val alleleOf = IntArray(k)
                 for (variant in reader) {

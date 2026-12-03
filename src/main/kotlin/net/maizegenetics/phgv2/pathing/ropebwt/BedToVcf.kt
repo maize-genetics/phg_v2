@@ -15,6 +15,9 @@ import htsjdk.variant.variantcontext.VariantContext
 import htsjdk.variant.variantcontext.VariantContextBuilder
 import htsjdk.variant.variantcontext.writer.Options
 import htsjdk.variant.variantcontext.writer.VariantContextWriterBuilder
+import htsjdk.samtools.util.IOUtil
+import htsjdk.tribble.index.tabix.TabixIndex
+import htsjdk.variant.vcf.VCFContigHeaderLine
 import htsjdk.variant.vcf.VCFFileReader
 import htsjdk.variant.vcf.VCFHeaderLine
 import net.maizegenetics.phgv2.cli.logCommand
@@ -236,11 +239,7 @@ class BedToVcf : CliktCommand(help = "Compose imputed founder paths (BED) into a
             .setOutputFileType(outputType)
             .setOption(Options.ALLOW_MISSING_FIELDS_IN_HEADER)
             .build().use { writer ->
-                // The panel's ##contig lines carry over, in the panel's order: without them bcftools
-                // warns at every contig and cannot write the output as BCF. A panel that declares none
-                // gives an output that declares none.
-                val contigLines = VCFFileReader(panelVcf, false).use { it.fileHeader.contigLines }
-                val extraLines = contigLines.toSet<VCFHeaderLine>() +
+                val extraLines = outputContigLines(panelVcf, myLogger).toSet<VCFHeaderLine>() +
                         (if (overlay == null) emptySet() else setOf(SampleCallOverlay.sourceHeaderLine))
                 writer.writeHeader(createGenericHeader(samples, extraLines))
                 VCFFileReader(panelVcf, false).use { reader ->
@@ -323,4 +322,40 @@ class BedToVcf : CliktCommand(help = "Compose imputed founder paths (BED) into a
         }
         return alleles
     }
+}
+
+/**
+ * The `##contig` lines for an output composed from [panelVcf]. Without them bcftools warns at every
+ * contig and cannot write the output as BCF or index it. The panel's own lines carry over, in its order.
+ * A panel that declares none still gets one line per contig it holds, in the order they appear, with no
+ * length: the names come from its tabix index (`.tbi`) when it has one, and otherwise from one quick pass
+ * over its CHROM column.
+ */
+internal fun outputContigLines(
+    panelVcf: File,
+    logger: org.apache.logging.log4j.Logger = LogManager.getLogger("net.maizegenetics.phgv2.pathing.ropebwt.BedToVcf")
+): List<VCFContigHeaderLine> {
+    val declared = VCFFileReader(panelVcf, false).use { it.fileHeader.contigLines }
+    if (declared.isNotEmpty()) return declared
+
+    val tbi = File(panelVcf.path + ".tbi")
+    val names = if (tbi.exists()) {
+        logger.info("${panelVcf.name} has no ##contig header lines; taking the contig names for the output from ${tbi.name}")
+        TabixIndex(tbi).sequenceNames
+    } else {
+        logger.info("${panelVcf.name} has no ##contig header lines; reading its contig names for the output")
+        val seen = LinkedHashSet<String>()
+        IOUtil.openFileForBufferedReading(panelVcf).use { reader ->
+            var last = ""
+            for (line in reader.lineSequence()) {
+                if (line.startsWith("#")) continue
+                val tab = line.indexOf('\t')
+                if (tab <= 0) continue
+                val name = line.substring(0, tab)
+                if (name != last) { seen.add(name); last = name }
+            }
+        }
+        seen.toList()
+    }
+    return names.mapIndexed { index, name -> VCFContigHeaderLine(mapOf("ID" to name), index) }
 }

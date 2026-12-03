@@ -186,6 +186,53 @@ class ImputeVcfFromVcfTest {
         assertEquals(contigs(File(densePanelVcf)), contigs(out), "the dense panel's contigs, in its order")
     }
 
+    @Test
+    fun thePosteriorOutputDeclaresTheDensePanelsContigs(@TempDir dir: File) {
+        val viterbi = File(dir, "viterbi.vcf")
+        val posterior = File(dir, "posterior.vcf")
+        assertEquals(0, run(viterbi).statusCode)
+        assertEquals(0, run(posterior, "--genotype-method posterior").statusCode)
+        fun contigs(vcf: File) = VCFFileReader(vcf, false).use { reader ->
+            reader.fileHeader.contigLines.map { "${it.id}:${it.genericFields["length"]}" }
+        }
+        assertEquals(listOf("chr1:3000000", "chr2:1000000"), contigs(posterior))
+        assertEquals(contigs(viterbi), contigs(posterior))
+    }
+
+    /** [densePanelVcf] without its ##contig lines, as plain text. */
+    private fun densePanelWithoutContigLines(dir: File): File = File(dir, "denseNoContigs.vcf").also { file ->
+        file.writeText(File(densePanelVcf).readLines().filterNot { it.startsWith("##contig") }.joinToString("\n") + "\n")
+    }
+
+    @Test
+    fun aDensePanelWithoutContigLinesStillGivesAnOutputThatDeclaresItsContigs(@TempDir dir: File) {
+        // bcftools needs the contigs declared to write BCF or build an index; with no lengths to copy,
+        // the names alone are enough.
+        val dense = densePanelWithoutContigLines(dir)
+        for (method in listOf("viterbi", "posterior")) {
+            val out = File(dir, "$method.vcf")
+            val result = ImputeVcfFromVcf().test(
+                "--to-impute-vcf $sampleVcf --panel-vcf $panelVcf --high-density-panel-vcf ${dense.absolutePath} " +
+                        "--output-file ${out.absolutePath} --genotype-method $method")
+            assertEquals(0, result.statusCode, result.stderr)
+            val lines = VCFFileReader(out, false).use { it.fileHeader.contigLines }
+            assertEquals(listOf("chr1", "chr2"), lines.map { it.id }, method)
+            assertTrue(lines.all { it.genericFields["length"] == null }, "no length is made up")
+        }
+    }
+
+    @Test
+    fun contigNamesComeFromTheTabixIndexWhenThereIsOne(@TempDir dir: File) {
+        val plain = densePanelWithoutContigLines(dir)
+        val compressed = File(dir, "denseNoContigs.vcf.gz")
+        htsjdk.samtools.util.BlockCompressedOutputStream(compressed).use { it.write(plain.readBytes()) }
+        val index = htsjdk.tribble.index.IndexFactory.createIndex(compressed, htsjdk.variant.vcf.VCFCodec(),
+            htsjdk.tribble.index.IndexFactory.IndexType.TABIX) as htsjdk.tribble.index.tabix.TabixIndex
+        index.write(File(compressed.path + ".tbi"))
+        assertEquals(listOf("chr1", "chr2"), outputContigLines(compressed).map { it.id })
+        assertEquals(listOf("chr1", "chr2"), outputContigLines(plain).map { it.id }, "and from a scan without one")
+    }
+
     // ------------------------------------------------------------------ validation
 
     @Test

@@ -209,11 +209,12 @@ single allele:
 So a sample whose founders are one homozygous and one heterozygous at a
 site is written as a half call, such as `1/.`.
 
-The output header declares the contigs the high-density panel declares
-in its `##contig` lines. A panel without them gives an output without
-them, and bcftools then warns about every contig and cannot convert the
-output to BCF; add the lines to the panel (for example with
-`bcftools reheader --fai`) to avoid that.
+The output header declares the high-density panel's contigs in
+`##contig` lines, which bcftools needs to convert the output to BCF or
+index it. They are copied from the panel's own `##contig` lines. A panel
+without them still gives an output that declares its contigs, by name
+only: the names come from the panel's tabix index (`.tbi`) if it has one,
+and otherwise from a quick extra read of the panel.
 
 !!! note
     Records are copied from the high-density panel, including its `INFO`
@@ -298,7 +299,6 @@ bcftools +setGT imputed.vcf.gz -Oz -o imputed_pp70.vcf.gz -- \
     -t q -n . -i 'FMT/PP<0.7'
 ```
 
-(bcftools needs the `##contig` lines described under [Output](#output).)
 In the cassava test, with each accession left out of the panel:
 
 | Calls set to missing | DArTag markers: missing | DArTag markers: error | 50,000 common SNPs: missing | 50,000 common SNPs: error |
