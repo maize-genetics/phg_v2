@@ -340,7 +340,8 @@ path finder works one contig at a time, so the memory needed is set by the
 Finding a path keeps a traceback of 4 bytes per state per shared site,
 for each sample being worked on. This is usually the largest term, and it
 is **capped**. Each path may use up to a quarter of the Java heap, divided
-among the `--threads`. A longer path keeps checkpoints instead and rebuilds
+among the `--threads` (or among the samples, if there are fewer samples
+than threads). A longer path keeps checkpoints instead and rebuilds
 its traceback one block at a time. That gives exactly the same path, in
 about twice the time. So any contig can be imputed: the heap decides only
 whether it runs at full speed.
@@ -368,7 +369,8 @@ the largest chromosome holds about 14% of the sites:
 
 `--threads` runs that many samples at once. Each needs its own
 traceback, so more threads share the same quarter of the heap, and the
-output does not depend on the thread count.
+output does not depend on the thread count. Threads beyond the number of
+samples are not used and take no share of the heap.
 
 !!! tip "Reducing memory and time"
     * Use `--path-type haploid` for fully inbred material. This shrinks the

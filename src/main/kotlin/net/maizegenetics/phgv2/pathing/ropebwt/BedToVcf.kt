@@ -224,39 +224,44 @@ class BedToVcf : CliktCommand(help = "Compose imputed founder paths (BED) into a
         val overlay = sampleVcf?.let { vcf ->
             SampleCallOverlay(vcf, VCFFileReader(panelVcf, false).use { panelContigOrder(it, panelVcf) })
         }
-        val sampleNames = sampleVcf?.let { vcf -> VCFFileReader(vcf, false).use { it.fileHeader.sampleNamesInOrder } }
-        val samples = (paths.keys + (sampleNames ?: emptyList())).sorted()
-        var sites = 0L
-        var genotypesWritten = 0L
-        val outputType = if (outputFile.name.endsWith("gz")) VariantContextWriterBuilder.OutputType.BLOCK_COMPRESSED_VCF
-                         else VariantContextWriterBuilder.OutputType.VCF
-        VariantContextWriterBuilder()
-            .unsetOption(Options.INDEX_ON_THE_FLY)
-            .setOutputFile(outputFile)
-            .setOutputFileType(outputType)
-            .setOption(Options.ALLOW_MISSING_FIELDS_IN_HEADER)
-            .build().use { writer ->
-                // The panel's ##contig lines carry over, in the panel's order: without them bcftools
-                // warns at every contig and cannot write the output as BCF. A panel that declares none
-                // gives an output that declares none.
-                val contigLines = VCFFileReader(panelVcf, false).use { it.fileHeader.contigLines }
-                val extraLines = contigLines.toSet<VCFHeaderLine>() +
-                        (if (overlay == null) emptySet() else setOf(SampleCallOverlay.sourceHeaderLine))
-                writer.writeHeader(createGenericHeader(samples, extraLines))
-                VCFFileReader(panelVcf, false).use { reader ->
-                    for (variant in reader) {
-                        val genotypes = if (overlay == null) composeGenotypes(variant, paths, samples)
-                                        else composeWithSampleCalls(variant, paths, samples, overlay)
-                        sites++
-                        genotypesWritten += genotypes.size
-                        writer.add(VariantContextBuilder(variant).genotypes(genotypes).make())
+        // Closes the sample VCF's reader even when reading or writing throws, as it does for a sample
+        // VCF out of order.
+        try {
+            val sampleNames = sampleVcf?.let { vcf -> VCFFileReader(vcf, false).use { it.fileHeader.sampleNamesInOrder } }
+            val samples = (paths.keys + (sampleNames ?: emptyList())).sorted()
+            var sites = 0L
+            var genotypesWritten = 0L
+            val outputType = if (outputFile.name.endsWith("gz")) VariantContextWriterBuilder.OutputType.BLOCK_COMPRESSED_VCF
+                             else VariantContextWriterBuilder.OutputType.VCF
+            VariantContextWriterBuilder()
+                .unsetOption(Options.INDEX_ON_THE_FLY)
+                .setOutputFile(outputFile)
+                .setOutputFileType(outputType)
+                .setOption(Options.ALLOW_MISSING_FIELDS_IN_HEADER)
+                .build().use { writer ->
+                    // The panel's ##contig lines carry over, in the panel's order: without them bcftools
+                    // warns at every contig and cannot write the output as BCF. A panel that declares none
+                    // gives an output that declares none.
+                    val contigLines = VCFFileReader(panelVcf, false).use { it.fileHeader.contigLines }
+                    val extraLines = contigLines.toSet<VCFHeaderLine>() +
+                            (if (overlay == null) emptySet() else setOf(SampleCallOverlay.sourceHeaderLine))
+                    writer.writeHeader(createGenericHeader(samples, extraLines))
+                    VCFFileReader(panelVcf, false).use { reader ->
+                        for (variant in reader) {
+                            val genotypes = if (overlay == null) composeGenotypes(variant, paths, samples)
+                                            else composeWithSampleCalls(variant, paths, samples, overlay)
+                            sites++
+                            genotypesWritten += genotypes.size
+                            writer.add(VariantContextBuilder(variant).genotypes(genotypes).make())
+                        }
                     }
                 }
-            }
-        overlay?.close()
-        myLogger.info("Wrote $outputFile: $sites sites, ${samples.size} samples, " +
-                "$genotypesWritten genotypes called")
-        return overlay?.counts ?: emptyMap()
+            myLogger.info("Wrote $outputFile: $sites sites, ${samples.size} samples, " +
+                    "$genotypesWritten genotypes called")
+            return overlay?.counts ?: emptyMap()
+        } finally {
+            overlay?.close()
+        }
     }
 
     /**
