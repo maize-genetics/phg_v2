@@ -202,9 +202,10 @@ data class VcfPathResult(
  * into a VCF with no BED ever reaching disk. Each sample is its own Viterbi run over the same
  * [ContigSites]: the panel's founder alleles are shared, each sample's genotypes are not.
  *
- * Up to [VcfPathParameters.threads] samples run at once. Each holds its own traceback, so the
- * traceback budget -- a quarter of the heap -- is divided among them; see [traceBestPath]. The paths
- * are collected in sample order, so the result does not depend on the thread count.
+ * Up to [VcfPathParameters.threads] samples run at once, and never more than there are samples. Each
+ * holds its own traceback, so the traceback budget -- a quarter of the heap -- is divided among the
+ * paths that can actually run together; see [traceBestPath]. The paths are collected in sample order,
+ * so the result does not depend on the thread count.
  */
 fun imputeFounderPaths(
     toImputeVcf: File,
@@ -212,8 +213,12 @@ fun imputeFounderPaths(
     parameters: VcfPathParameters,
     logger: org.apache.logging.log4j.Logger = LogManager.getLogger("ImputeFounderPaths")
 ): VcfPathResult {
+    // A --threads larger than the sample count would only shrink each path's share of the budget, and
+    // so start the blocked traceback sooner, with no more paths running at once.
+    val nSamples = VCFFileReader(toImputeVcf, false).use { it.fileHeader.nGenotypeSamples }
+    val concurrentPaths = minOf(parameters.threads, nSamples).coerceAtLeast(1)
     val hmm = ViterbiHMM(parameters.coefficient, 1.0 - parameters.probSwitch, parameters.probCorrect,
-        maxStoredBackPointers = defaultBackPointerBudget(parameters.threads))
+        maxStoredBackPointers = defaultBackPointerBudget(concurrentPaths))
     val intervals = mutableMapOf<String, MutableList<PathInterval<Pair<String, String>>>>()
 
     // Contig lengths, where the panel declares them, needed only by --extend-to-contig-ends. They are
@@ -224,7 +229,7 @@ fun imputeFounderPaths(
             .associate { it.genericFields["ID"]!! to it.genericFields["length"]!!.toInt() }
     }
 
-    val pool = Executors.newFixedThreadPool(parameters.threads)
+    val pool = Executors.newFixedThreadPool(concurrentPaths)
     val counts = try {
         pairVcfSites(toImputeVcf, panelVcf, parameters.contigsToUse) { sites ->
             val distances = stepDistances(sites.positions)

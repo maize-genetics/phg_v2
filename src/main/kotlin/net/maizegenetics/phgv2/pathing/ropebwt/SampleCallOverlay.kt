@@ -61,7 +61,15 @@ class SampleCallOverlay(sampleVcf: File, private val contigRank: Map<String, Int
     /** What was done for each sample, by name. */
     val counts = mutableMapOf<String, SampleCallCounts>()
 
-    init { advance() }
+    init {
+        // The caller has no overlay to close if construction fails, so close the reader here.
+        try {
+            advance()
+        } catch (e: Throwable) {
+            reader.close()
+            throw e
+        }
+    }
 
     /**
      * The sample record to take calls from at [variant]'s site, or null when the sample VCF has none
