@@ -110,6 +110,63 @@ class PositionalForwardBackward(
     }
 
     /**
+     * The same posteriors as [run], handed to [consumer] one position at a time instead of returned as
+     * a table, from the last position to the first. Only the forward table is kept: the backward pass
+     * holds one vector, and no posterior table is built. That is a third of [run]'s memory, which
+     * matters when the caller reduces each posterior as it arrives -- to a few states, say -- rather than
+     * keeping all of it.
+     *
+     * The array passed to [consumer] is reused for the next position, so a consumer that keeps it must
+     * copy it.
+     *
+     * @return the log-likelihood of the series, as [Result.logLikelihood].
+     */
+    fun forEachPosterior(consumer: (position: Int, posterior: DoubleArray) -> Unit): Double {
+        val forwardTable = Array(numberOfPositions) { DoubleArray(numberOfStates) }
+        val scalingFactors = DoubleArray(numberOfPositions)
+        val emissionShifts = DoubleArray(numberOfPositions)
+        computeForward(forwardTable, scalingFactors, emissionShifts)
+
+        val lastPosition = numberOfPositions - 1
+        var backward = DoubleArray(numberOfStates) { 1.0 }
+        normalizeInPlace(backward, scalingFactors[lastPosition])
+        var nextBackward = DoubleArray(numberOfStates)
+        val weightedNext = DoubleArray(numberOfStates)
+        val posterior = DoubleArray(numberOfStates)
+
+        for (position in lastPosition downTo 0) {
+            if (position < lastPosition) {
+                // as computeBackward, one position at a time
+                scaledEmissions(position + 1, weightedNext)
+                for (state in 0 until numberOfStates) weightedNext[state] *= backward[state]
+                transition.apply(position + 1, weightedNext, nextBackward, forward = false)
+                normalizeInPlace(nextBackward, scalingFactors[position])
+                val swap = backward; backward = nextBackward; nextBackward = swap
+            }
+            val forwardAtPosition = forwardTable[position]
+            var total = 0.0
+            for (state in 0 until numberOfStates) {
+                val value = forwardAtPosition[state] * backward[state]
+                posterior[state] = value
+                total += value
+            }
+            normalizeInPlace(posterior, total)
+            consumer(position, posterior)
+            forwardTable[position] = EMPTY // this row is no longer needed
+        }
+
+        var logLikelihood = 0.0
+        for (position in 0 until numberOfPositions) {
+            logLikelihood += ln(scalingFactors[position]) + emissionShifts[position]
+        }
+        return logLikelihood
+    }
+
+    private companion object {
+        val EMPTY = DoubleArray(0)
+    }
+
+    /**
      * Fills [emissions] with the emission probabilities at [position], each divided by the largest
      * of them, and returns the log of that divisor.
      */

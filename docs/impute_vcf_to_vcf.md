@@ -142,6 +142,8 @@ written, unless you add `--bed-dir`.
 | `--contigs-to-use` | Comma-separated contigs to impute, or a file with one contig per line. All contigs shared by the sample VCF and the path panel if omitted. | | |
 | `--keep-sample-calls` | Write each sample's own genotype call over the imputed one wherever it has a full call at a high-density site. See [Keeping the sample's own calls](#keeping-the-samples-own-calls). | off | |
 | `--threads` | Number of samples to find paths for at the same time. See [Memory and threads](#memory-and-threads). | `1` | |
+| `--genotype-method` | **Prototype.** `viterbi` writes the genotype of the single most likely founder path; `posterior` writes the most probable genotype under all likely paths. See [Posterior genotypes](#posterior-genotypes-prototype). | `viterbi` | |
+| `--write-genotype-probabilities` | **Prototype.** With `--genotype-method posterior`, also write the `GP` and `DS` FORMAT fields. | off | |
 
 #### Choosing a path type
 
@@ -207,11 +209,12 @@ single allele:
 So a sample whose founders are one homozygous and one heterozygous at a
 site is written as a half call, such as `1/.`.
 
-The output header declares the contigs the high-density panel declares
-in its `##contig` lines. A panel without them gives an output without
-them, and bcftools then warns about every contig and cannot convert the
-output to BCF; add the lines to the panel (for example with
-`bcftools reheader --fai`) to avoid that.
+The output header declares the high-density panel's contigs in
+`##contig` lines, which bcftools needs to convert the output to BCF or
+index it. They are copied from the panel's own `##contig` lines. A panel
+without them still gives an output that declares its contigs, by name
+only: the names come from the panel's tabix index (`.tbi`) if it has one,
+and otherwise from a quick extra read of the panel.
 
 !!! note
     Records are copied from the high-density panel, including its `INFO`
@@ -250,6 +253,71 @@ The discordance is an optimistic estimate of the imputation error, since
 the same sites also informed the path. A sample whose discordance is much
 higher than the rest is worth checking; see
 [Founders missing from the panel](#how-well-does-it-work).
+
+#### Posterior genotypes (prototype)
+
+!!! warning
+    `--genotype-method posterior` is a prototype. Its options and output
+    may change.
+
+By default each genotype comes from the single most likely founder path.
+Where the data cannot tell two paths apart, that path is only one of
+several reasonable answers. With `--genotype-method posterior`, the
+command instead weighs every likely founder pair by its probability
+(from the forward-backward algorithm, using the same model and the same
+`--prob-correct` and `--prob-switch`). Between two shared sites it
+blends the pair probabilities of the sites on either side, in proportion
+to the distance. At each high-density site it adds up the probability
+of each genotype the pairs carry there and writes the most probable one.
+
+This changes the output in three ways:
+
+* Every genotype has a `PP` FORMAT field: the probability of the
+  written genotype, from 0 to 1.
+* There are no half calls. A founder with no single allele at a site
+  (no call, or heterozygous) contributes nothing there, and the
+  probability goes to the pairs whose founders are called. A genotype
+  is `./.` only where no likely pair is called, or outside the marker
+  span without `--extend-to-contig-ends`.
+* With `--write-genotype-probabilities`, every genotype also carries
+  `GP`, the probability of each possible genotype in the VCF genotype
+  order, and `DS`, the expected count of each ALT allele (the dosage).
+  These suit tools that take genotype uncertainty into account, such as
+  GWAS software that reads dosages. They add one value per possible
+  genotype and one per ALT allele, so the output grows.
+
+In the cassava test the posterior method lowered the genotype error on
+every marker set (see [A diverse panel: cassava](#a-diverse-panel-cassava)).
+
+The posterior method writes a genotype wherever it can, rather than a
+no-call, and leaves the choice between missing and wrong calls to you.
+`PP` tracks accuracy closely, so to trade calls for accuracy, set the
+genotypes below a `PP` threshold to missing, for example with bcftools:
+
+```shell
+bcftools +setGT imputed.vcf.gz -Oz -o imputed_pp70.vcf.gz -- \
+    -t q -n . -i 'FMT/PP<0.7'
+```
+
+In the cassava test, with each accession left out of the panel:
+
+| Calls set to missing | DArTag markers: missing | DArTag markers: error | 50,000 common SNPs: missing | 50,000 common SNPs: error |
+|---|---|---|---|---|
+| none | 0% | 15.3% | 0% | 12.0% |
+| `PP` < 0.5 | 6.1% | 12.5% | 2.1% | 10.9% |
+| `PP` < 0.7 | 21.0% | 7.3% | 9.7% | 7.8% |
+| `PP` < 0.9 | 42.3% | 3.4% | 19.7% | 4.9% |
+
+Where the most probable founder pair includes a founder with no call,
+the genotype comes from the next most probable pairs. These calls are
+less accurate (about 35% error in the cassava test), but they make up
+under 1% of sites and most have a low `PP`, so a `PP` threshold removes
+them along with the other uncertain calls.
+
+The posterior method supports `--path-type diploid` only, and cannot be
+combined with `--keep-sample-calls` or `--bed-dir`, since it does not
+build founder paths. Its memory use differs from the default; see
+[Memory and threads](#memory-and-threads).
 
 ### Log diagnostics
 
@@ -383,6 +451,15 @@ samples are not used and take no share of the heap.
     * Splitting the samples into batches reduces only the smaller,
       per-sample term.
 
+With `--genotype-method posterior`, the traceback is replaced by a table
+of 8 bytes per state per shared site for each sample being worked on, and
+this is **not capped**: allow `threads × 8 × S × states` bytes for it.
+The likely founder pairs at every shared site are also kept for all
+samples until the output is written. With a few thousand markers, as in
+the cassava DArTag test, this is small (about 1.5 GB per run with 82
+haplotypes); with hundreds of thousands of shared sites and many founders,
+use the default method or thin the sample VCF.
+
 Running time grows with shared sites × states for each sample. In our
 tests, 1,000 samples with 106,705 shared sites on a contig took about 8.5
 minutes for a diploid path with 25 founders.
@@ -419,13 +496,15 @@ scored at 1 million random sites of the panel.
 |---|---|
 | Defaults (`--prob-correct 0.98`, `--prob-switch 1e-4`) | 20.7% |
 | `--prob-correct 0.995`, `--prob-switch 0.5` | 17.6% |
+| The same, with `--genotype-method posterior` | 15.3% |
 
 The error is much higher than for the maize populations because most
 accessions have no close relative in the panel. It ranged from about
 2.5% for accessions with a near-identical relative in the panel to over
 40% for the most distinct ones. With 50,000 common SNPs instead of the
 DArTag markers, the error at the tuned settings fell to 13.2%, and to
-2.2% at SNP sites alone. Most of the remaining error was at sites with
+2.2% at SNP sites alone; with `--genotype-method posterior` it fell
+further, to 12.0% and 2.0%. Most of the remaining error was at sites with
 a deletion or insertion allele, where the panel's own calls are less
 consistent.
 
