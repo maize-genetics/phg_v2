@@ -47,7 +47,28 @@ object CrossType {
         if (selfingGenerations < minimum) throw UsageError("--selfing-generations must be at least $minimum " +
                 "with --cross-type $crossType, not $selfingGenerations.")
     }
+
+    /**
+     * [validate], plus the ps4g commands' `--n-parents`, which with a cross type must be left out (0) or
+     * equal the cross type's founder count.
+     */
+    fun validate(pathType: String, crossType: String?, selfingGenerations: Int?, nParents: Int) {
+        validate(pathType, crossType, selfingGenerations)
+        if (crossType == null) return
+        val count = founderCount(crossType)
+        if (nParents != 0 && nParents != count) throw UsageError("--cross-type $crossType uses $count parents; " +
+                "leave out --n-parents or set it to $count, not $nParents.")
+    }
 }
+
+/** Help text for the ps4g commands' `--cross-type`. */
+const val PS4G_CROSS_TYPE_HELP = "The pedigree of the sample, for a diploid path, with --selfing-generations. " +
+        "'inbred': progeny of a cross of two inbred lines; the 2 most likely parents are chosen and the path " +
+        "uses the exact transitions of a selfed line. 'heterozygous': progeny of a cross of two heterozygous " +
+        "diploids; the 4 most likely parent gametes are chosen, and the path uses the exact transitions of " +
+        "that cross followed by selfing, with the reads deciding which two gametes came from each parent. " +
+        "--n-parents may be left out, or must equal 2 or 4 respectively. Default: not set, the " +
+        "independent-haplotype model."
 
 /** Help text for `--cross-type`, shared by the commands that take it. */
 const val CROSS_TYPE_HELP = "The pedigree of the samples, for a diploid path, with --selfing-generations. " +
@@ -62,7 +83,7 @@ const val SELFING_GENERATIONS_HELP = "Generations of selfing after the F1, with 
         "itself (heterozygous only), 1 the S1 (= F2), 5 an S5 (= F6). Required with --cross-type."
 
 /** The three ways four founders split into two parents, as label orders 1a, 1b, 2a, 2b. */
-private val PAIRINGS = listOf(intArrayOf(0, 1, 2, 3), intArrayOf(0, 2, 1, 3), intArrayOf(0, 3, 1, 2))
+internal val PAIRINGS = listOf(intArrayOf(0, 1, 2, 3), intArrayOf(0, 2, 1, 3), intArrayOf(0, 3, 1, 2))
 
 /** Upper bound on the sites [selectVcfParents] keeps; the kept sites are thinned evenly to stay below it. */
 private const val SELECTION_SITE_LIMIT = 100_000

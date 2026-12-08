@@ -40,9 +40,9 @@ import kotlin.io.path.createDirectories
  *  - transitions from [SwitchTransitionStep], charged for the base pairs between consecutive bins
  *    with reads at [probSwitch] per [probSwitchDistance]; a diploid path's two haplotypes switch
  *    independently,
- *  - or, for a diploid path with [selfingGenerations], the transitions and initial distribution of a
- *    line selfed from a biparental F1 ([SelfingTransitions], applied by [SelfingTransitionStep]),
- *    at the same distance-scaled rate,
+ *  - or, for a diploid path with [crossType] and [selfingGenerations], the transitions and initial
+ *    distribution of that cross followed by selfing ([Ps4gCrossModel]), at the same distance-scaled
+ *    rate; for a heterozygous cross, under the pairing of the four parents with the highest likelihood,
  *  - emission probabilities from [GameteSetEmissionProbability] driven by [probCorrect], with the
  *    presence/absence correction when [presenceFile] is supplied (diploid only).
  *
@@ -94,18 +94,15 @@ class ImputeBinProbabilities: CliktCommand(help = "Calculate posterior haplotype
         .default(1_000_000.0)
         .validate { require(it > 0.0) { "prob-switch-distance must be positive" } }
 
-    val selfingGenerations by option(help = "For diploid imputation, the number of generations of " +
-            "selfing after a biparental F1 (S5 = F6 is 5). Replaces the model in which the two haplotypes " +
-            "switch independently with the exact transitions of a selfed line, as in impute-path-from-ps4g, " +
-            "so the posteriors give the probability of each homozygous and heterozygous state of a " +
-            "recombinant inbred line. --prob-switch still sets the overall smoothing. Takes at most " +
-            "${SelfingTransitions.MAX_PARENTS} parents, so use it with --n-parents (normally 2). " +
-            "Default: not set, the independent-haplotype model.")
-        .int()
-        .validate { require(it >= 1) { "selfing-generations must be at least 1" } }
+    val crossType by option(help = PS4G_CROSS_TYPE_HELP + " The posteriors are then over the ordered " +
+            "pairs of those parents.").choice(*CrossType.NAMES.toTypedArray())
+
+    val selfingGenerations by option(help = SELFING_GENERATIONS_HELP + " --prob-switch still sets the " +
+            "overall smoothing.").int()
 
     val nParents by option(help = "Restrict the number of parents used for imputation to this number. " +
-            "Default = 0 will use all parents.")
+            "With --cross-type, leave it out or set it to the cross type's 2 or 4 parents. " +
+            "Default = 0 will use all parents, or the cross type's.")
         .int()
         .default(0)
 
@@ -161,14 +158,7 @@ class ImputeBinProbabilities: CliktCommand(help = "Calculate posterior haplotype
         //create the outParentsDir, if it does not already exist
         if (outputDir.isNotBlank()) File(outputDir).mkdirs()
 
-        if (selfingGenerations != null) {
-            if (imputeType == "haploid") throw UsageError("--selfing-generations applies to --impute-type diploid only.")
-            if (nParents == 0) throw UsageError("--selfing-generations takes at most " +
-                    "${SelfingTransitions.MAX_PARENTS} parents but --n-parents = 0, which uses all parents. " +
-                    "Set --n-parents to a value > 0 (normally 2).")
-            if (nParents > SelfingTransitions.MAX_PARENTS) throw UsageError("--selfing-generations takes at most " +
-                    "${SelfingTransitions.MAX_PARENTS} parents; set --n-parents (normally 2).")
-        }
+        CrossType.validate(imputeType, crossType, selfingGenerations, nParents)
 
         //Get or create the output directory
         val pathToOutputDir = Paths.get(outputDir)
@@ -196,9 +186,9 @@ class ImputeBinProbabilities: CliktCommand(help = "Calculate posterior haplotype
      *     option is supplied.
      *  2. Determines the parent (state) set — restricted to the [nParents] most likely parents via
      *     [MostLikelyPs4gParents] when `nParents > 0`, otherwise every gamete present in the file.
-     *  3. Builds the initial state probabilities -- uniform, or the selfed line's genotype
-     *     frequencies with [selfingGenerations] -- and, per contig, the distance-scaled transitions
-     *     ([SwitchTransitionStep], or [SelfingTransitionStep]) and the emission probabilities
+     *  3. Builds the initial state probabilities -- uniform, or the cross's genotype
+     *     frequencies with [crossType] -- and, per contig, the distance-scaled transitions
+     *     ([SwitchTransitionStep], or [Ps4gCrossModel.transitionStep]) and the emission probabilities
      *     ([GameteSetEmissionProbability]: the homozygous diagonal for a haploid path, every ordered
      *     pair for a diploid one, with the presence/absence correction when a presence table is loaded).
      *  4. Runs [PositionalForwardBackward] over each contig's positions and writes the result to
@@ -219,9 +209,13 @@ class ImputeBinProbabilities: CliktCommand(help = "Calculate posterior haplotype
             val contigs = ps4gReader.contigSet()
             myLogger.info("Contigs: $contigs")
 
-            //if nParents > 0 find most likely parents, otherwise use the full parent set
-            val parentSet = if (nParents > 0) {
-                MostLikelyPs4gParents(ps4gReader, contigs).bestParents(nParents)
+            //if nParents > 0 (or a cross type sets it) find most likely parents, otherwise use the full parent set
+            val count = crossType?.let { CrossType.founderCount(it) } ?: nParents
+            val numberOfGenomes = ps4gReader.gameteIndexMap().size
+            if (crossType != null && numberOfGenomes < count) throw UsageError("--cross-type $crossType needs " +
+                    "$count parent gametes, but the ps4g file has $numberOfGenomes.")
+            val parentSet = if (count in 1..<numberOfGenomes) {
+                MostLikelyPs4gParents(ps4gReader, contigs).bestParents(count)
             } else {
                 ps4gReader.gameteIndexMap().keys
             }
@@ -242,12 +236,55 @@ class ImputeBinProbabilities: CliktCommand(help = "Calculate posterior haplotype
             myLogger.info("Parent set: $parentSet")
 
             val numberOfStates = if (isHaploid) numberOfParents else numberOfParents * numberOfParents
-            // run() has already refused --selfing-generations for haploid imputation.
-            val selfing = selfingGenerations?.let { SelfingTransitions(it, numberOfParents) }
-            // Uniform, as in ViterbiHMM: no state is favored before the reads are seen. A selfed line
-            // starts from its genotype frequencies, as impute-path-from-ps4g does.
-            val initialStateProbs = selfing?.initialProbabilities()
-                ?: DoubleArray(numberOfStates) { 1.0 / numberOfStates }
+            // run() has already refused --cross-type for haploid imputation.
+            val cross = crossType?.let { Ps4gCrossModel(it, selfingGenerations!!) }
+
+            /** The model's emissions and transitions for one contig, under [pairing] with a cross type. */
+            fun forwardBackward(contig: String, pairing: IntArray?): Pair<PositionalForwardBackward, List<Int>> {
+                //Generate list of (index, gamete name) in order by index
+                val readMapForContig = ps4gReader.readMapForContig(contig)
+                check(readMapForContig != null) { "read data for contig $contig was null for ${fileData.sampleName}" }
+
+                // the presence/absence correction only rewrites heterozygous cells, so a haploid path never uses it
+                val emissionProbability = GameteSetEmissionProbability(readMapForContig, parentSet, probCorrect,
+                    if (isHaploid) null else loadedPresenceTable, contig, gameteIndexMap, binSize,
+                    pavThreshold, pavDamping)
+                val lnEmissionArray = if (isHaploid) {
+                    {ndx: Int -> emissionProbability.getHomozygousEmissionProbabilityArray(ndx)}
+                } else {
+                    {ndx: Int -> emissionProbability.getDiploidEmissionProbabilityArray(ndx)}
+                }
+
+                val distances = binDistances(readMapForContig.keys)
+                val transition = if (cross != null) {
+                    cross.transitionStep(pairing!!, distances, probSwitch, probSwitchDistance)
+                } else {
+                    val (lnNoSwitch, lnSwitch) = transitionLogsByDistance(distances,
+                        probSwitch, probSwitchDistance, numberOfParents)
+                    SwitchTransitionStep(numberOfParents, !isHaploid, lnNoSwitch, lnSwitch)
+                }
+                // Uniform, as in ViterbiHMM: no state is favored before the reads are seen. A cross starts
+                // from its genotype frequencies, as impute-path-from-ps4g does.
+                val initialStateProbs = cross?.initialProbabilities(pairing!!)
+                    ?: DoubleArray(numberOfStates) { 1.0 / numberOfStates }
+                return PositionalForwardBackward(numberOfStates, readMapForContig.size,
+                    initialStateProbs, transition, lnEmissionArray) to readMapForContig.keys.sorted()
+            }
+
+            // With a heterozygous cross, the pairing of the four parents with the highest likelihood over the
+            // whole genome is kept. The likelihoods come from a pass that keeps no posteriors.
+            val pairing = cross?.let {
+                if (it.pairings.size == 1) return@let it.pairings[0]
+                val totals = it.pairings.map { pairing ->
+                    contigs.sumOf { contig -> forwardBackward(contig, pairing).first.forEachPosterior { _, _ -> } }
+                }
+                val best = totals.indices.maxBy { index -> totals[index] }
+                myLogger.info("${fileData.sampleName}: $crossType cross, parents " +
+                        "${it.describe(it.pairings[best], parentList.map { p -> gameteIndexMap[p] ?: "none" })}; " +
+                        "ln likelihood by pairing ${totals.joinToString(", ") { t -> "%.2f".format(t) }}")
+                it.pairings[best]
+            }
+
             val outputFilepath = Paths.get(outputDir).resolve("${fileData.sampleName}_imputed_probabilities.txt")
             val header = "contig\tposition\tstate\tprobability\n"
 
@@ -255,37 +292,8 @@ class ImputeBinProbabilities: CliktCommand(help = "Calculate posterior haplotype
                 writer.write(header)
 
                 for (contig in contigs) {
-
-                    //Generate list of (index, gamete name) in order by index
-                    val readMapForContig = ps4gReader.readMapForContig(contig)
-                    check(readMapForContig != null) { "read data for contig $contig was null for ${fileData.sampleName}" }
-
-                    val numberOfPositions = readMapForContig.size
-
-                    // the presence/absence correction only rewrites heterozygous cells, so a haploid path never uses it
-                    val emissionProbability = GameteSetEmissionProbability(readMapForContig, parentSet, probCorrect,
-                        if (isHaploid) null else loadedPresenceTable, contig, gameteIndexMap, binSize,
-                        pavThreshold, pavDamping)
-                    val lnEmissionArray = if (isHaploid) {
-                        {ndx: Int -> emissionProbability.getHomozygousEmissionProbabilityArray(ndx)}
-                    } else {
-                        {ndx: Int -> emissionProbability.getDiploidEmissionProbabilityArray(ndx)}
-                    }
-
-                    val distances = binDistances(readMapForContig.keys)
-                    val transition = if (selfing != null) {
-                        SelfingTransitionStep(selfing, distances, probSwitch, probSwitchDistance)
-                    } else {
-                        val (lnNoSwitch, lnSwitch) = transitionLogsByDistance(distances,
-                            probSwitch, probSwitchDistance, numberOfParents)
-                        SwitchTransitionStep(numberOfParents, !isHaploid, lnNoSwitch, lnSwitch)
-                    }
-
-                    val imputedResult = PositionalForwardBackward(numberOfStates, numberOfPositions,
-                        initialStateProbs, transition, lnEmissionArray).run()
-
-                    val positionProbabilities = imputedResult.posteriorStateProbabilities
-                    val positionList = readMapForContig.keys.sorted()
+                    val (model, positionList) = forwardBackward(contig, pairing)
+                    val positionProbabilities = model.run().posteriorStateProbabilities
                     positionList.mapIndexed { index, positionIndex ->
                         val probabilityArray = positionProbabilities[index]
                         val maxProb = probabilityArray.max()

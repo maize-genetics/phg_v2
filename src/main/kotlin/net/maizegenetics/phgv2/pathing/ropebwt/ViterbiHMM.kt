@@ -75,7 +75,22 @@ class ViterbiHMM(val inbreedingCoefficient: Double, val sameGameteProbability: D
                         lnNoSwitchByPosition: DoubleArray? = null,
                         lnSwitchByPosition: DoubleArray? = null,
                         transitionLogsByPosition: ((positionIndex: Int) -> DoubleArray)? = null,
-                        initialLogProbabilities: DoubleArray? = null): List<Triple<Position, String, String>> {
+                        initialLogProbabilities: DoubleArray? = null): List<Triple<Position, String, String>> =
+        findDiploidPathWithLogProbability(contig, gameteIndexMap, readMap, likelyParentSet, lnNoSwitchByPosition,
+            lnSwitchByPosition, transitionLogsByPosition, initialLogProbabilities).first
+
+    /**
+     * [findDiploidPath], with the log probability of the path it returns, so a caller can compare models
+     * -- the parent pairings of a heterozygous cross, say -- by their best paths.
+     */
+    fun findDiploidPathWithLogProbability(contig: String,
+                        gameteIndexMap: Map<Int,String>,
+                        readMap: Map<Int, MutableList<Ps4gGameteSet>>,
+                        likelyParentSet: Set<Int>,
+                        lnNoSwitchByPosition: DoubleArray? = null,
+                        lnSwitchByPosition: DoubleArray? = null,
+                        transitionLogsByPosition: ((positionIndex: Int) -> DoubleArray)? = null,
+                        initialLogProbabilities: DoubleArray? = null): Pair<List<Triple<Position, String, String>>, Double> {
 
         val nParents = likelyParentSet.size
         val emissionCalculator = GameteSetEmissionProbability(readMap, likelyParentSet, probCorrect,
@@ -99,7 +114,7 @@ class ViterbiHMM(val inbreedingCoefficient: Double, val sameGameteProbability: D
             Position(contig, positions[index]),
             gameteIndexMap[parentList[i/nParents]] ?: "none",
             gameteIndexMap[parentList[i % nParents]] ?: "none")}
-        return resultList
+        return resultList to result.second
     }
 
     /**

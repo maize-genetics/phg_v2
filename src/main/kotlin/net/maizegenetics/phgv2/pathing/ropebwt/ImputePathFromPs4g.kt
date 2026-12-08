@@ -17,6 +17,7 @@ import com.github.ajalt.clikt.parameters.types.int
 import net.maizegenetics.phgv2.cli.logCommand
 import net.maizegenetics.phgv2.pathing.MostLikelyPs4gParents
 import net.maizegenetics.phgv2.pathing.PathInputFile
+import net.maizegenetics.phgv2.utils.Position
 import net.maizegenetics.phgv2.utils.getBufferedReader
 import net.maizegenetics.phgv2.utils.getBufferedWriter
 import org.apache.logging.log4j.LogManager
@@ -109,18 +110,14 @@ class ImputePathFromPs4g: CliktCommand(help = "Impute best haplotypes from a Ps4
         .default(1_000_000.0)
         .validate { require(it > 0.0) { "prob-switch-distance must be positive" } }
 
-    val selfingGenerations by option(help = "For a diploid path, the number of generations of selfing " +
-            "after a biparental F1 (S5 = F6 is 5). Replaces the model in which the two haplotypes switch " +
-            "independently with the exact transitions of a selfed line, where a homozygous breakpoint " +
-            "costs about one crossover rather than two and heterozygous segments are short. " +
-            "--prob-switch still sets the overall smoothing. Takes at most " +
-            "${SelfingTransitions.MAX_PARENTS} parents, so use it with --n-parents (normally 2). " +
-            "Default: not set, the independent-haplotype model.")
-        .int()
-        .validate { require(it >= 1) { "selfing-generations must be at least 1" } }
+    val crossType by option(help = PS4G_CROSS_TYPE_HELP).choice(*CrossType.NAMES.toTypedArray())
+
+    val selfingGenerations by option(help = SELFING_GENERATIONS_HELP + " --prob-switch still sets the " +
+            "overall smoothing.").int()
 
     val nParents by option(help = "Restrict the number of parents used for imputation to this number. " +
-            "Default = 0 will use all parents.")
+            "With --cross-type, leave it out or set it to the cross type's 2 or 4 parents. " +
+            "Default = 0 will use all parents, or the cross type's.")
         .int()
         .default(0)
 
@@ -178,19 +175,7 @@ class ImputePathFromPs4g: CliktCommand(help = "Impute best haplotypes from a Ps4
         if (outputDir.isNotBlank()) File(outputDir).mkdirs()
 
         val isHaploid = pathType == "haploid"
-        if (isHaploid && selfingGenerations != null) {
-            throw UsageError("--selfing-generations applies to --path-type diploid only.")
-        }
-
-        if (selfingGenerations != null && nParents > SelfingTransitions.MAX_PARENTS ) {
-            throw UsageError("--selfing-generations takes at most ${SelfingTransitions.MAX_PARENTS} parents; " +
-                    "set --n-parents (normally 2).")
-        }
-
-        if (selfingGenerations != null && nParents == 0 ) {
-            throw UsageError("--selfing-generations takes at most ${SelfingTransitions.MAX_PARENTS} parents " +
-                    "but --n-parents = 0, which uses all parents. Set --n-parents to a value > 0 (normally 2).")
-        }
+        CrossType.validate(pathType, crossType, selfingGenerations, nParents)
 
         //Get or create the output directory
         val pathToOutputDir = Paths.get(outputDir)
@@ -216,9 +201,12 @@ class ImputePathFromPs4g: CliktCommand(help = "Impute best haplotypes from a Ps4
      */
     private fun selectParents(ps4gReader: Ps4gFileReader, contigs: List<String>): Set<Int> {
         val numberOfGenomes = ps4gReader.gameteIndexMap().size
-        myLogger.info("Getting parent set for $nParents parents.")
-        return if (nParents in 1..<numberOfGenomes) {
-            MostLikelyPs4gParents(ps4gReader, contigs.toSet()).bestParents(nParents)
+        val count = crossType?.let { CrossType.founderCount(it) } ?: nParents
+        myLogger.info("Getting parent set for $count parents.")
+        if (crossType != null && numberOfGenomes < count) throw UsageError("--cross-type $crossType needs " +
+                "$count parent gametes, but the ps4g file has $numberOfGenomes.")
+        return if (count in 1..<numberOfGenomes) {
+            MostLikelyPs4gParents(ps4gReader, contigs.toSet()).bestParents(count)
         } else ps4gReader.gameteIndexMap().keys
     }
 
@@ -259,7 +247,7 @@ class ImputePathFromPs4g: CliktCommand(help = "Impute best haplotypes from a Ps4
      * or --read-file. For every sample, the parent set is optionally reduced to the [nParents] most
      * likely parents via [MostLikelyPs4gParents], then each contig is run through
      * [ViterbiHMM.findDiploidPath] at an inbreeding coefficient of 0, so the two haplotypes switch
-     * independently -- or, with --selfing-generations, with the transitions of [SelfingTransitions].
+     * independently -- or, with --cross-type, with the transitions of that cross ([Ps4gCrossModel]).
      * The resulting paths are written to <sampleName>_imputed_path.bed
      * in [outputDir] as chrom/start/end/parent1/parent2 records.
      *
@@ -331,36 +319,52 @@ class ImputePathFromPs4g: CliktCommand(help = "Impute best haplotypes from a Ps4
 
             val parentSet = parentSelector(ps4gReader, contigs.sorted())
             myLogger.info("Parent set: $parentSet")
-            // The haploid path is the F = 1 recursion and never selfing; run() has already refused
-            // --selfing-generations with it.
-            val selfing = selfingGenerations?.takeIf { inbreedingCoefficient == 0.0 }
-                ?.let { SelfingTransitions(it, parentSet.size) }
+            // The haploid path is the F = 1 recursion and never a cross; run() has already refused
+            // --cross-type with it.
+            val cross = crossType?.takeIf { inbreedingCoefficient == 0.0 }
+                ?.let { Ps4gCrossModel(it, selfingGenerations!!) }
+            val gameteIndexMap = ps4gReader.gameteIndexMap()
+
+            /** One contig's path, with its log probability; [pairing] only with a cross type. */
+            fun contigPath(contig: String, pairing: IntArray?): Pair<List<Pair<Position, Pair<String, String>>>, Double> {
+                val readMapForContig = ps4gReader.readMapForContig(contig)
+                check(readMapForContig != null) { "read data for contig $contig was null for ${fileData.sampleName}" }
+                val startTime = System.nanoTime()
+                val (path, lnProbability) = if (cross != null) {
+                    hmm.findDiploidPathWithLogProbability(contig, gameteIndexMap, readMapForContig, parentSet,
+                        transitionLogsByPosition = cross.logMatricesByDistance(pairing!!,
+                            binDistances(readMapForContig.keys), probSwitch, probSwitchDistance),
+                        initialLogProbabilities = cross.initialLogProbabilities(pairing))
+                } else {
+                    val (lnNoSwitch, lnSwitch) = binTransitions(readMapForContig.keys, parentSet.size)
+                    hmm.findDiploidPathWithLogProbability(contig, gameteIndexMap,
+                        readMapForContig, parentSet, lnNoSwitch, lnSwitch)
+                }
+                myLogger.info("elapsed time for $contig was ${(System.nanoTime() - startTime) / 1_000_000_000.0} sec")
+                return path.map { Pair(it.first, Pair(it.second, it.third)) } to lnProbability
+            }
+
+            // With a heterozygous cross, every pairing of the four parents is run over the whole genome,
+            // and the one with the most likely path is kept.
+            val paths: Map<String, List<Pair<Position, Pair<String, String>>>> = if (cross == null) {
+                contigs.associateWith { contigPath(it, null).first }
+            } else {
+                val byPairing = cross.pairings.map { pairing -> contigs.associateWith { contigPath(it, pairing) } }
+                val totals = byPairing.map { pairing -> pairing.values.sumOf { it.second } }
+                val best = totals.indices.maxBy { totals[it] }
+                val sortedNames = parentSet.sorted().map { gameteIndexMap[it] ?: "none" }
+                myLogger.info("${fileData.sampleName}: ${crossType} cross, parents " +
+                        "${cross.describe(cross.pairings[best], sortedNames)}" +
+                        (if (totals.size > 1) "; path ln probability by pairing " +
+                                totals.joinToString(", ") { "%.2f".format(it) } else ""))
+                byPairing[best].mapValues { it.value.first }
+            }
 
             val outputFilepath = outputDir.resolve("${fileData.sampleName}_imputed_path.bed")
             getBufferedWriter(outputFilepath.toFile()).use { writer ->
-
                 writer.write(header)
-
                 for (contig in contigs) {
-
-                    //Generate list of (index, gamete name) in order by index
-                    val readMapForContig = ps4gReader.readMapForContig(contig)
-                    check(readMapForContig != null) { "read data for contig $contig was null for ${fileData.sampleName}" }
-
-                    val startTime = System.nanoTime()
-                    val contigPath = if (selfing != null) {
-                        hmm.findDiploidPath(contig, ps4gReader.gameteIndexMap(), readMapForContig, parentSet,
-                            transitionLogsByPosition = selfing.logMatricesByDistance(
-                                binDistances(readMapForContig.keys), probSwitch, probSwitchDistance),
-                            initialLogProbabilities = selfing.initialLogProbabilities())
-                    } else {
-                        val (lnNoSwitch, lnSwitch) = binTransitions(readMapForContig.keys, parentSet.size)
-                        hmm.findDiploidPath(contig, ps4gReader.gameteIndexMap(),
-                            readMapForContig, parentSet, lnNoSwitch, lnSwitch)
-                    }.map { Pair(it.first, Pair(it.second, it.third)) }
-                    myLogger.info("elapsed time for $contig was ${(System.nanoTime() - startTime) / 1_000_000_000.0} sec")
-
-                    pathToIntervals(contigPath, binSize, mergeAdjacent = !expandBins).forEach { interval ->
+                    pathToIntervals(paths.getValue(contig), binSize, mergeAdjacent = !expandBins).forEach { interval ->
                         writer.write("${interval.contig}\t${interval.start}\t${interval.end}\t${formatCall(interval.call)}\n")
                     }
                 }
