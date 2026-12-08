@@ -130,8 +130,13 @@ class ImputePathFromVcf : CliktCommand(help = "Impute founder paths for the samp
         .default(1)
         .validate { require(it > 0) { "threads must be positive" } }
 
+    val crossType by option(help = CROSS_TYPE_HELP).choice(*CrossType.NAMES.toTypedArray())
+
+    val selfingGenerations by option(help = SELFING_GENERATIONS_HELP).int()
+
     override fun run() {
         logCommand(this)
+        CrossType.validate(pathType, crossType, selfingGenerations)
         File(outPathDir).mkdirs()
         val result = imputeFounderPaths(File(toImputeVcf), File(panelVcf), parameters())
         logPairingCounts(result.counts, myLogger)
@@ -146,7 +151,9 @@ class ImputePathFromVcf : CliktCommand(help = "Impute founder paths for the samp
         probSwitchDistance = probSwitchDistance,
         contigsToUse = buildContigSet(contigsToUse),
         extendToContigEnds = extendToContigEnds,
-        threads = threads
+        threads = threads,
+        crossType = crossType,
+        selfingGenerations = selfingGenerations
     )
 
     /** Comma-separated list, or a file with one contig per line, or empty for all. */
@@ -179,7 +186,11 @@ data class VcfPathParameters(
     val probSwitchDistance: Double = 1_000_000.0,
     val contigsToUse: Set<String> = emptySet(),
     val extendToContigEnds: Boolean = false,
-    val threads: Int = 1
+    val threads: Int = 1,
+    /** `--cross-type`: null for the independent-haplotype model over all founders; see [CrossType]. */
+    val crossType: String? = null,
+    /** `--selfing-generations`, set exactly when [crossType] is. */
+    val selfingGenerations: Int? = null
 ) {
     /**
      * The inbreeding coefficient the path type implies: a haploid path is a diploid path at 1, where only
@@ -213,6 +224,7 @@ fun imputeFounderPaths(
     parameters: VcfPathParameters,
     logger: org.apache.logging.log4j.Logger = LogManager.getLogger("ImputeFounderPaths")
 ): VcfPathResult {
+    if (parameters.crossType != null) return imputeCrossPaths(toImputeVcf, panelVcf, parameters, logger)
     // A --threads larger than the sample count would only shrink each path's share of the budget, and
     // so start the blocked traceback sooner, with no more paths running at once.
     val nSamples = VCFFileReader(toImputeVcf, false).use { it.fileHeader.nGenotypeSamples }

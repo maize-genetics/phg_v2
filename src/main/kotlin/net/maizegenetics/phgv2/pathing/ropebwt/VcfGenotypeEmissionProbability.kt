@@ -178,6 +178,56 @@ class VcfGenotypeEmissionProbability(
     }
 
     /**
+     * [getDiploidEmissionProbabilityArray] restricted to the ordered pairs of [founders], indexed
+     * `i * founders.size + j` for the pair (founders[i], founders[j]). The values are exactly those of the
+     * full array; a missing founder is still averaged over every called founder at the site, not only
+     * over [founders]. Costs `O(nFounders + founders.size^2)` per site rather than `O(nFounders^2)`.
+     */
+    fun getEmissionProbabilityArrayFor(positionIndex: Int, founders: IntArray): DoubleArray {
+        val n = founders.size
+        val probabilities = DoubleArray(n * n)
+
+        val observed1 = sites.sampleAllele1(positionIndex, sampleIndex)
+        val observed2 = sites.sampleAllele2(positionIndex, sampleIndex)
+        if (observed1 == MISSING || observed2 == MISSING) return probabilities
+        val o1 = observed1.toInt()
+        val o2 = observed2.toInt()
+
+        var missingFounders = 0
+        for (founder in 0 until nFounders) {
+            gameteCount[founder] = gametesOf(positionIndex, founder)
+            if (gameteCount[founder] == 0) missingFounders++
+        }
+        if (missingFounders == nFounders) return probabilities
+        var lnBothMissing = 0.0
+        var lnSameMissing = 0.0
+        if (missingFounders > 0) {
+            val (both, same) = prepareMissing(o1, o2)
+            lnBothMissing = ln(probCorrect * both + (1.0 - probCorrect))
+            lnSameMissing = ln(probCorrect * same + (1.0 - probCorrect))
+        }
+
+        var pointer = 0
+        for (first in founders) {
+            val firstCount = gameteCount[first]
+            for (second in founders) {
+                val secondCount = gameteCount[second]
+                if (firstCount == 0 || secondCount == 0) {
+                    probabilities[pointer++] = when {
+                        first == second -> lnSameMissing
+                        firstCount == 0 && secondCount == 0 -> lnBothMissing
+                        firstCount == 0 -> lnWithMissing[second]
+                        else -> lnWithMissing[first]
+                    }
+                    continue
+                }
+                probabilities[pointer++] = lnEmission[firstCount * secondCount][matches(first, second, o1, o2)]
+            }
+        }
+        return probabilities
+    }
+
+    /**
      * How many of the `|A| x |B|` gamete combinations of founders [first] and [second] give the observed
      * genotype {[o1], [o2]}. Unordered, since the sample VCF is unphased: {alpha, beta} and
      * {beta, alpha} are the same observation.

@@ -150,8 +150,13 @@ class ImputeVcfFromVcf : CliktCommand(help = "Impute a higher-density VCF for th
             "and one per ALT allele to every genotype, so the output grows. Default = false")
         .flag()
 
+    val crossType by option(help = CROSS_TYPE_HELP).choice(*CrossType.NAMES.toTypedArray())
+
+    val selfingGenerations by option(help = SELFING_GENERATIONS_HELP).int()
+
     override fun run() {
         logCommand(this)
+        CrossType.validate(pathType, crossType, selfingGenerations)
         requireFoundersPresentInDensePanel()
 
         if (writeGenotypeProbabilities && genotypeMethod != "posterior") throw UsageError(
@@ -159,6 +164,7 @@ class ImputeVcfFromVcf : CliktCommand(help = "Impute a higher-density VCF for th
 
         if (genotypeMethod == "posterior") {
             if (keepSampleCalls) throw UsageError("--keep-sample-calls is not supported with --genotype-method posterior")
+            if (crossType != null) throw UsageError("--cross-type is not supported with --genotype-method posterior")
             if (pathType != "diploid") throw UsageError("--genotype-method posterior supports --path-type diploid only")
             if (bedDir.isNotBlank()) throw UsageError("--bed-dir is not supported with --genotype-method posterior, " +
                 "which does not build founder paths")
@@ -181,7 +187,9 @@ class ImputeVcfFromVcf : CliktCommand(help = "Impute a higher-density VCF for th
             probSwitchDistance = probSwitchDistance,
             contigsToUse = pathFinder.buildContigSet(contigsToUse),
             extendToContigEnds = extendToContigEnds,
-            threads = threads
+            threads = threads,
+            crossType = crossType,
+            selfingGenerations = selfingGenerations
         )
 
         val result = imputeFounderPaths(File(toImputeVcf), File(panelVcf), parameters, myLogger)
