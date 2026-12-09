@@ -1,8 +1,10 @@
 package net.maizegenetics.phgv2.pathing.ropebwt
 
+import htsjdk.variant.variantcontext.Allele
 import htsjdk.variant.variantcontext.VariantContext
 import htsjdk.variant.vcf.VCFFileReader
 import org.apache.logging.log4j.LogManager
+import net.maizegenetics.phgv2.pathing.ropebwt.ContigSites.Companion.DELETED
 import net.maizegenetics.phgv2.pathing.ropebwt.ContigSites.Companion.MAX_ALLELES_PER_SITE
 import net.maizegenetics.phgv2.pathing.ropebwt.ContigSites.Companion.MISSING
 import java.io.File
@@ -264,6 +266,17 @@ private class SiteAccumulator(
     }
 
     /**
+     * The code for one called [allele]: [DELETED] for an allele that deletes the site's base, otherwise
+     * its index at the site. Other symbolic alleles are keyed by their display string, since htsjdk gives
+     * every symbolic allele the same empty base string, which would make `<INS>` equal to `<CNV>`.
+     */
+    private fun code(record: VariantContext, allele: Allele): Byte = when {
+        isDeletion(allele) -> DELETED
+        allele.isSymbolic -> indexOf(record, allele.displayString)
+        else -> indexOf(record, allele.baseString)
+    }
+
+    /**
      * Writes [name]'s genotype into [into] at [slot] as two allele halves:
      *
      *  - a **haploid** call (`1`) is stored in both halves, so it contributes a single gamete
@@ -277,6 +290,9 @@ private class SiteAccumulator(
      * genotype with a missing half as saying nothing, and a founder still contributes the one gamete
      * it was called for. The called allele has to be first for that: the emission reads a founder
      * whose first half is missing as uncalled.
+     *
+     * An allele that deletes the site's base, `<DEL>` or `*`, is stored as [DELETED] rather than as an
+     * index; see [code].
      */
     private fun encode(record: VariantContext, name: String, into: ByteArray, slot: Int) {
         val alleles = record.getGenotype(name)?.alleles ?: emptyList()
@@ -284,16 +300,16 @@ private class SiteAccumulator(
         when {
             called.isEmpty() -> { into[slot] = MISSING; into[slot + 1] = MISSING }
             alleles.size == 1 -> {
-                val allele = indexOf(record, called[0].baseString)
+                val allele = code(record, called[0])
                 into[slot] = allele; into[slot + 1] = allele
             }
             called.size == 1 -> {
-                into[slot] = indexOf(record, called[0].baseString)
+                into[slot] = code(record, called[0])
                 into[slot + 1] = MISSING
             }
             else -> {
-                into[slot] = indexOf(record, called[0].baseString)
-                into[slot + 1] = indexOf(record, called[1].baseString)
+                into[slot] = code(record, called[0])
+                into[slot + 1] = code(record, called[1])
             }
         }
     }
@@ -330,3 +346,10 @@ private class SiteAccumulator(
         contig = null
     }
 }
+
+/**
+ * Whether [allele] removes the site's base: a symbolic deletion (`<DEL>`, or a subtype such as
+ * `<DEL:ME>`) or the spanning-deletion allele `*`.
+ */
+internal fun isDeletion(allele: Allele): Boolean =
+    allele.displayString == "*" || (allele.isSymbolic && allele.displayString.startsWith("<DEL"))

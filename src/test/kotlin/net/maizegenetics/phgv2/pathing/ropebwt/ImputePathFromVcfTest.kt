@@ -98,6 +98,41 @@ class ImputePathFromVcfTest {
     }
 
     @Test
+    fun deletionsAreEncodedAsDeletedAndOtherSymbolicAllelesStayDistinct(@TempDir dir: File) {
+        // Site 1 carries a SNP and a <DEL>, as an assembly panel does where a haplotype is deleted over
+        // the SNP; site 2 a spanning deletion *; site 3 both <DEL> and <INS>, which htsjdk gives the
+        // same empty base string, so they must not share an index.
+        fun write(name: String, samples: List<String>, rows: List<String>) = File(dir, name).apply {
+            writeText("##fileformat=VCFv4.2\n##contig=<ID=chr1,length=1000000>\n" +
+                    "##ALT=<ID=DEL,Description=\"Deletion\">\n##ALT=<ID=INS,Description=\"Insertion\">\n" +
+                    "##FORMAT=<ID=GT,Number=1,Type=String,Description=\"Genotype\">\n" +
+                    "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\t" + samples.joinToString("\t") + "\n" +
+                    rows.joinToString("") { it + "\n" })
+        }
+        val panel = write("panel.vcf", listOf("a", "b", "c"), listOf(
+            "chr1\t100\t.\tA\tC,<DEL>\t.\t.\t.\tGT\t0\t1\t2",
+            "chr1\t200\t.\tA\tC,*\t.\t.\t.\tGT\t0\t1\t2",
+            "chr1\t300\t.\tA\t<DEL>,<INS>\t.\t.\t.\tGT\t0\t1\t2"))
+        val sample = write("sample.vcf", listOf("s"), listOf(
+            "chr1\t100\t.\tA\tC\t.\t.\t.\tGT\t1/1",
+            "chr1\t200\t.\tA\t*\t.\t.\t.\tGT\t0/1",
+            "chr1\t300\t.\tA\t<INS>\t.\t.\t.\tGT\t0/1"))
+        lateinit var sites: ContigSites
+        pairVcfSites(sample, panel) { sites = it }
+        assertEquals(3, sites.nSites)
+        val c = sites.founderNames.indexOf("c")
+        val b = sites.founderNames.indexOf("b")
+        assertEquals(ContigSites.DELETED, sites.founderAllele1(0, c), "<DEL> is a deletion")
+        assertEquals(ContigSites.DELETED, sites.founderAllele1(1, c), "* is a deletion")
+        assertEquals(ContigSites.DELETED, sites.sampleAllele2(1, 0), "in the sample too")
+        assertEquals(sites.founderAllele1(0, b), sites.sampleAllele1(0, 0), "the SNP allele is shared")
+        assertEquals(ContigSites.DELETED, sites.founderAllele1(2, b))
+        val insertion = sites.founderAllele1(2, c)
+        assertTrue(insertion >= 0, "<INS> is an ordinary allele")
+        assertEquals(insertion, sites.sampleAllele2(2, 0), "and the sample's <INS> is the panel's")
+    }
+
+    @Test
     fun aHalfCallIsKeptHalfMissingRatherThanReadAsHomozygous(@TempDir dir: File) {
         // A half call has one allele unknown, which is not the same as a haploid call's one allele.
         // Reading 0/. as 0/0 would invent an observed homozygote.

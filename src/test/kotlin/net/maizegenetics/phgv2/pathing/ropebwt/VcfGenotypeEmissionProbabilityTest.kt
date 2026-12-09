@@ -1,5 +1,6 @@
 package net.maizegenetics.phgv2.pathing.ropebwt
 
+import net.maizegenetics.phgv2.pathing.ropebwt.ContigSites.Companion.DELETED
 import net.maizegenetics.phgv2.pathing.ropebwt.ContigSites.Companion.MISSING
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
@@ -172,6 +173,92 @@ class VcfGenotypeEmissionProbabilityTest {
         founder.first == MISSING.toInt() -> emptyList()
         founder.second == MISSING.toInt() || founder.second == founder.first -> listOf(founder.first)
         else -> listOf(founder.first, founder.second)
+    }
+
+    // ---------------------------------------------------------------- deletions
+
+    private val del = DELETED.toInt()
+
+    @Test
+    fun aDeletedHaplotypeIsReadAsAHemizygote() {
+        // founder0 is deleted over the site, founder1 carries 0, founder2 carries 1. Called from reads, a
+        // sample descending from (founder0, founder1) shows only founder1's allele: {0,0}.
+        val p = oneSite(listOf(del to del, 0 to 0, 1 to 1), 0 to 0).getDiploidEmissionProbabilityArray(0)
+        assertEquals(match, p.state(0, 1, 3), 1e-12, "(deleted, 0) is seen as 0/0")
+        assertEquals(match, p.state(1, 0, 3), 1e-12)
+        assertEquals(match, p.state(1, 1, 3), 1e-12, "(0, 0) still explains 0/0")
+        assertEquals(mismatch, p.state(0, 2, 3), 1e-12, "(deleted, 1) is seen as 1/1")
+        assertEquals(mismatch, p.state(0, 0, 3), 1e-12, "(deleted, deleted) gives no reads")
+        assertEquals(mismatch, p.state(1, 2, 3), 1e-12)
+    }
+
+    @Test
+    fun aCalledDeletionMatchesLiterally() {
+        // Called against the same assemblies as the panel, the deletion is in the sample's genotype.
+        val het = oneSite(listOf(del to del, 0 to 0, 1 to 1), del to 0).getDiploidEmissionProbabilityArray(0)
+        assertEquals(match, het.state(0, 1, 3), 1e-12, "(deleted, 0) called as DEL/0")
+        assertEquals(mismatch, het.state(1, 1, 3), 1e-12)
+        assertEquals(mismatch, het.state(0, 2, 3), 1e-12)
+        val hom = oneSite(listOf(del to del, 0 to 0), del to del).getDiploidEmissionProbabilityArray(0)
+        assertEquals(match, hom.state(0, 0, 2), 1e-12, "(deleted, deleted) called as DEL/DEL")
+        assertEquals(mismatch, hom.state(0, 1, 2), 1e-12, "a called DEL/DEL is not a hemizygote")
+    }
+
+    @Test
+    fun aHeterozygousFounderWithADeletionGivesHalves() {
+        // founder0 is {0, deleted}; founder1 carries 0. State (founder0, founder1) gives {0,0} from the
+        // 0 gamete and a hemizygous {0,0} from the deleted one, so 0/0 is certain; 0/1 is impossible.
+        val sure = oneSite(listOf(0 to del, 0 to 0), 0 to 0).getDiploidEmissionProbabilityArray(0)
+        assertEquals(match, sure.state(0, 1, 2), 1e-12)
+        // founder1 carries 1: the 0 gamete gives {0,1}, the deleted one {1,1}, half each.
+        val p = oneSite(listOf(0 to del, 1 to 1), 1 to 1).getDiploidEmissionProbabilityArray(0)
+        assertEquals(half, p.state(0, 1, 2), 1e-12)
+    }
+
+    @Test
+    fun theDeletionAwareCountMatchesABruteForceEnumeration() {
+        // As theMendelianCountMatchesABruteForceEnumeration, with deleted alleles among the founders and
+        // the samples, and the hemizygous reading written out longhand.
+        val random = Random(20261209)
+        val nFounders = 4
+        val alleles = listOf(0, 1, 2, del)
+        repeat(500) {
+            val founders = (0 until nFounders).map {
+                if (random.nextInt(4) == 0) MISSING.toInt() to MISSING.toInt()
+                else alleles.random(random) to alleles.random(random)
+            }
+            val sample = alleles.random(random) to alleles.random(random)
+            val actual = oneSite(founders, sample).getDiploidEmissionProbabilityArray(0)
+
+            fun seen(a: Int, b: Int): Boolean {
+                val (o1, o2) = sample
+                if ((a == o1 && b == o2) || (a == o2 && b == o1)) return true
+                // one gamete deleted: the other is read twice
+                if (o1 != o2 || o1 == del) return false
+                return (a == del && b == o1) || (b == del && a == o1)
+            }
+            fun mendel(gi: List<Int>, gj: List<Int>): Double =
+                gi.sumOf { a -> gj.count { b -> seen(a, b) } }.toDouble() / (gi.size * gj.size)
+
+            val called = founders.map { gametesByHand(it) }.filter { it.isNotEmpty() }
+            for (i in 0 until nFounders) for (j in 0 until nFounders) {
+                val gi = gametesByHand(founders[i])
+                val gj = gametesByHand(founders[j])
+                val expected = when {
+                    called.isEmpty() -> 0.0
+                    gi.isNotEmpty() && gj.isNotEmpty() ->
+                        ln(probCorrect * mendel(gi, gj) + (1.0 - probCorrect))
+                    i == j -> ln(probCorrect * called.map { mendel(it, it) }.average() + (1.0 - probCorrect))
+                    gi.isEmpty() && gj.isEmpty() ->
+                        ln(probCorrect * called.flatMap { c -> called.map { d -> mendel(c, d) } }.average() +
+                                (1.0 - probCorrect))
+                    gi.isEmpty() -> ln(probCorrect * called.map { mendel(it, gj) }.average() + (1.0 - probCorrect))
+                    else -> ln(probCorrect * called.map { mendel(gi, it) }.average() + (1.0 - probCorrect))
+                }
+                assertEquals(expected, actual.state(i, j, nFounders), 1e-12,
+                    "founders=$founders sample=$sample state=($i,$j)")
+            }
+        }
     }
 
     // ---------------------------------------------------------------- absent data

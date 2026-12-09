@@ -178,6 +178,20 @@ from 20.7% to 17.6% (see
   disagrees with the founder pair. Lower values make the path more
   tolerant of genotyping errors.
 
+#### Deletion alleles in the panel
+
+Panels built from assemblies often mark a haplotype that is deleted
+over a SNP with a `<DEL>` (or `*`) allele at that SNP. A sample that
+inherits the deleted haplotype has no reads from it there. If the
+sample was genotyped from reads, it is called as a homozygote of its
+other haplotype's allele. If it was genotyped against the same
+assemblies as the panel, the deletion is called.
+
+The path finder accepts both. A founder pair of a deleted haplotype and
+a haplotype carrying `C` explains either `C/<DEL>` or `C/C`. Two deleted
+haplotypes explain only a called `<DEL>/<DEL>`. Other symbolic alleles,
+such as `<INS>`, are compared by name like any other allele.
+
 #### Contig ends
 
 By default, each contig's path runs from the first to the last site the
