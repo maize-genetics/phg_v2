@@ -135,6 +135,8 @@ written, unless you add `--bed-dir`.
 | `--output-file` | The imputed VCF to write. A name ending in `gz` (e.g. `imputed.vcf.gz`) is written block-compressed, ready for `tabix`; any other name as plain text. | | :material-check: |
 | `--bed-dir` | Directory for the founder paths, one `<sampleName>_imputed_path.bed` per sample. Nothing intermediate is written unless this is given. | | |
 | `--path-type` | `diploid` infers a pair of founders at each position; `haploid` infers a single founder. See [Choosing a path type](#choosing-a-path-type). | `diploid` | |
+| `--cross-type` | For a diploid path, the pedigree of the samples: `inbred` (progeny of a cross of two inbred lines, 2 founders) or `heterozygous` (progeny of a cross of two heterozygous diploids, 4 founder haplotypes). Uses that cross's exact transitions in place of the independent-haplotype model. Requires `--selfing-generations`. See [Progeny of a known cross](#progeny-of-a-known-cross). | not set | |
+| `--selfing-generations` | Generations of selfing after the F1: 0 is the F1 itself (`heterozygous` only), 1 the S1 (= F2), 5 an S5 (= F6). Requires `--cross-type`. | not set | |
 | `--prob-correct` | The probability that a genotype call in the sample VCF is correct. | `0.98` | |
 | `--prob-switch` | The probability of a path switch (a recombination) across `--prob-switch-distance` base pairs, scaled to each step's actual distance. | `1e-4` | |
 | `--prob-switch-distance` | The distance, in base pairs, that `--prob-switch` is quoted over. | `1000000` | |
@@ -157,6 +159,65 @@ written, unless you add `--bed-dir`.
     If you are unsure, use `diploid`. It imputes inbred lines as
     accurately as `haploid`, while `haploid` cannot represent a
     heterozygote and gives wrong genotypes for heterozygous samples.
+
+#### Progeny of a known cross
+
+When the samples are progeny of one cross, `--cross-type` with
+`--selfing-generations` replaces the independent-haplotype model with
+the exact transitions of that pedigree:
+
+* **`inbred`**: a cross of two inbred lines, selfed N times (N is at
+  least 1; 5 for an S5, or F6, recombinant inbred line). Each sample's
+  2 most likely founders are used. A change from one homozygous parent
+  to the other costs about one crossover, rather than two switches with
+  a short heterozygous segment between them.
+* **`heterozygous`**: a cross of two heterozygous diploids, P1 = (1a,
+  1b) and P2 = (2a, 2b), as in clonal crops such as cassava, selfed N
+  times (0 for the F1). Each sample's 4 most likely founder haplotypes
+  are used. In an F1, one haplotype always comes from each parent, and
+  each switches only between its own parent's two haplotypes. Which two
+  of the four haplotypes came from the same parent isn't known in
+  advance, so each sample is imputed under all three ways to split
+  them, and the one with the most likely path over all contigs is kept.
+  The chosen parents and each pairing's score are logged.
+
+```shell
+phg impute-vcf-from-vcf \
+    --to-impute-vcf output/progeny_array.vcf \
+    --panel-vcf output/cross_parents_array.vcf \
+    --high-density-panel-vcf output/cross_parents_dense.vcf \
+    --output-file output/progeny_imputed.vcf \
+    --cross-type heterozygous \
+    --selfing-generations 0
+```
+
+The founders are chosen for each sample from its own genotypes, at up
+to about 100,000 sites thinned evenly along the genome. In a large
+panel this can pick a close relative of a true parent. If you know the
+parents, give a path panel (`--panel-vcf`) that holds only them: with
+exactly 2 or 4 founders, those are used. For a heterozygous cross, the
+panel holds each parent's two phased haplotypes as separate founders.
+
+`--prob-switch` still sets the overall smoothing, as the recombination
+fraction across `--prob-switch-distance`; the cross type fixes the shape
+of the transitions. When unsure of N, round it up: too high a value
+costs little, but too low a value can do great harm. A heterozygous
+S1 or S2 imputed with N = 0 had 18–26% genotype error in our tests,
+because the F1 model rules out a sample carrying both haplotypes of one
+parent. The options apply to diploid paths only, and are refused with
+`--genotype-method posterior`.
+
+In simulations with known parents:
+
+* Maize recombinant inbred lines (`inbred`, N = 5, 5% genotyping error
+  and 15% missing calls): the genotype error fell from 0.109% to
+  0.097%, and the imputed crossovers per line fell from 86 to 79, the true number.
+* Cassava F1, S1 and S2 progeny of 10 crosses (`heterozygous`, with
+  `--prob-switch 0.04 --prob-correct 0.995`): from the 2,938 DArTag
+  markers, the share of the genome with the right founder pair rose
+  from 89.7% to 91.8%. From about 10 million SNPs per family, 97% of
+  crossovers were found within 1 Mb of the true one, on average 47 kb
+  from it.
 
 #### Tuning the probabilities
 
@@ -380,10 +441,10 @@ phg impute-path-from-vcf \
 
 It takes the same path-finding parameters as `impute-vcf-from-vcf`
 (`--path-type`, `--prob-correct`, `--prob-switch`,
-`--prob-switch-distance`, `--extend-to-contig-ends`,
-`--contigs-to-use`, `--threads`), and writes the BED files to the required
-`--out-path-dir`. `--keep-sample-calls` is available only in the chained
-command.
+`--prob-switch-distance`, `--cross-type`, `--selfing-generations`,
+`--extend-to-contig-ends`, `--contigs-to-use`, `--threads`), and writes
+the BED files to the required `--out-path-dir`. `--keep-sample-calls`
+is available only in the chained command.
 
 `bed-to-vcf` then composes the paths into a VCF:
 
