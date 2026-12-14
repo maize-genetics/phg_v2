@@ -43,8 +43,8 @@ class ImputePathFromVcfTest {
      */
     private fun readBed(file: File): List<Triple<String, IntRange, String>> =
         file.readLines().drop(1).filter { it.isNotBlank() }.map { line ->
-            val f = line.split('\t')
-            Triple(f[0], (f[1].toInt() + 1)..f[2].toInt(), f.drop(3).joinToString("/"))
+            val fields = line.split('\t')
+            Triple(fields[0], (fields[1].toInt() + 1)..fields[2].toInt(), fields.drop(3).joinToString("/"))
         }
 
     private fun callAt(bed: List<Triple<String, IntRange, String>>, contig: String, position: Int) =
@@ -160,14 +160,14 @@ class ImputePathFromVcfTest {
 
         // half calls: the called allele first, MISSING second, whichever side was missing
         for ((name, allele) in listOf("half" to ref, "flip" to alt)) {
-            val s = chr1.sampleNames.indexOf(name)
-            assertEquals(allele, chr1.sampleAllele1(0, s), "$name keeps its called allele")
-            assertEquals(missing, chr1.sampleAllele2(0, s), "$name is not read as homozygous")
+            val sample = chr1.sampleNames.indexOf(name)
+            assertEquals(allele, chr1.sampleAllele1(0, sample), "$name keeps its called allele")
+            assertEquals(missing, chr1.sampleAllele2(0, sample), "$name is not read as homozygous")
         }
         for (name in listOf("fHalf", "fFlip")) {
-            val f = chr1.founderNames.indexOf(name)
-            assertEquals(alt, chr1.founderAllele1(0, f), "$name keeps its called allele first")
-            assertEquals(missing, chr1.founderAllele2(0, f))
+            val founder = chr1.founderNames.indexOf(name)
+            assertEquals(alt, chr1.founderAllele1(0, founder), "$name keeps its called allele first")
+            assertEquals(missing, chr1.founderAllele2(0, founder))
         }
 
         // A half-called sample says nothing about any state.
@@ -177,13 +177,14 @@ class ImputePathFromVcfTest {
 
         // A half-called founder still contributes its one gamete: paired with itself it emits exactly
         // what the homozygous fAlt does, for a sample that is called.
-        val n = chr1.nFounders
+        val nFounders = chr1.nFounders
         val hap = VcfGenotypeEmissionProbability(chr1, chr1.sampleNames.indexOf("hap"), 0.98)
             .getDiploidEmissionProbabilityArray(0)
         val fAlt = chr1.founderNames.indexOf("fAlt")
         for (name in listOf("fHalf", "fFlip")) {
-            val f = chr1.founderNames.indexOf(name)
-            assertEquals(hap[fAlt * n + fAlt], hap[f * n + f], "$name/$name emits as fAlt/fAlt")
+            val founder = chr1.founderNames.indexOf(name)
+            assertEquals(hap[fAlt * nFounders + fAlt], hap[founder * nFounders + founder],
+                "$name/$name emits as fAlt/fAlt")
         }
     }
 
@@ -193,6 +194,15 @@ class ImputePathFromVcfTest {
         val counts = pairVcfSites(File(sampleVcf), File(panelVcf), setOf("chr2")) { seen.add(it.contig) }
         assertEquals(listOf("chr2"), seen)
         assertEquals(3, counts.sitesUsed)
+    }
+
+    @Test
+    fun aContigsFileMayBeGzipped(@TempDir dir: File) {
+        val plain = File(dir, "contigs.txt").apply { writeText("chr2\n\nchr1 \n") }
+        val gzipped = File(dir, "contigs.txt.gz")
+        java.util.zip.GZIPOutputStream(gzipped.outputStream()).use { it.write(plain.readBytes()) }
+        assertEquals(setOf("chr1", "chr2"), ImputePathFromVcf().buildContigSet(plain.absolutePath))
+        assertEquals(setOf("chr1", "chr2"), ImputePathFromVcf().buildContigSet(gzipped.absolutePath))
     }
 
     // ------------------------------------------------------------------ the paths

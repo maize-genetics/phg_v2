@@ -103,17 +103,17 @@ class ViterbiTracebackTest {
         fun run(budget: Long): Pair<IntArray, Double> {
             steps = 0
             return traceBestPath(states, positions, budget,
-                initialize = { scores -> for (s in 0 until states) scores[s] = emission[0][s] }
+                initialize = { scores -> for (state in 0 until states) scores[state] = emission[0][state] }
             ) { position, previous, current, backPointers ->
                 steps++
                 widestRow = maxOf(widestRow, backPointers.size)
                 var best = 0
-                for (s in 1 until states) if (previous[s] > previous[best]) best = s
-                for (s in 0 until states) {
-                    val stay = previous[s] + ln(0.99)
+                for (state in 1 until states) if (previous[state] > previous[best]) best = state
+                for (state in 0 until states) {
+                    val stay = previous[state] + ln(0.99)
                     val move = previous[best] + ln(0.01 / (states - 1))
-                    if (stay >= move) { current[s] = stay + emission[position][s]; backPointers[s] = s }
-                    else { current[s] = move + emission[position][s]; backPointers[s] = best }
+                    if (stay >= move) { current[state] = stay + emission[position][state]; backPointers[state] = state }
+                    else { current[state] = move + emission[position][state]; backPointers[state] = best }
                 }
             }
         }

@@ -96,7 +96,7 @@ class PathFinderWithFastHMM(
 
         val absence = GameteSetEmissionProbability.FounderAbsence { position, absent ->
             val present = graph.sampleGameteToHaplotypeId(ranges[position])
-            for (i in parentList.indices) absent[i] = gametes[parentList[i]] !in present
+            for (parent in parentList.indices) absent[parent] = gametes[parentList[parent]] !in present
         }
         val emission = GameteSetEmissionProbability(contigReads, parentSet, probCorrect, founderAbsence = absence)
 

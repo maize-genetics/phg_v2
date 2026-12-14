@@ -31,24 +31,26 @@ class PositionalForwardBackwardTest {
         val nStates = nParents * nParents
 
         for (position in 1..2) {
-            val t = denseMatrix(haploid, position, nParents)
+            val haploidMatrix = denseMatrix(haploid, position, nParents)
             for (from in 0 until nParents) {
-                assertEquals(1.0, t[from].sum(), 1e-12, "haploid row $from at position $position")
+                assertEquals(1.0, haploidMatrix[from].sum(), 1e-12, "haploid row $from at position $position")
             }
             val vector = DoubleArray(nStates) { 0.1 + it * 0.07 }
             val forwardOut = DoubleArray(nStates)
             val backwardOut = DoubleArray(nStates)
             diploid.apply(position, vector, forwardOut, forward = true)
             diploid.apply(position, vector, backwardOut, forward = false)
-            for (c in 0 until nParents) for (d in 0 until nParents) {
+            for (toFirst in 0 until nParents) for (toSecond in 0 until nParents) {
                 var forwardExpected = 0.0
                 var backwardExpected = 0.0
-                for (a in 0 until nParents) for (b in 0 until nParents) {
-                    forwardExpected += vector[a * nParents + b] * t[a][c] * t[b][d]
-                    backwardExpected += t[c][a] * t[d][b] * vector[a * nParents + b]
+                for (fromFirst in 0 until nParents) for (fromSecond in 0 until nParents) {
+                    forwardExpected += vector[fromFirst * nParents + fromSecond] *
+                            haploidMatrix[fromFirst][toFirst] * haploidMatrix[fromSecond][toSecond]
+                    backwardExpected += haploidMatrix[toFirst][fromFirst] * haploidMatrix[toSecond][fromSecond] *
+                            vector[fromFirst * nParents + fromSecond]
                 }
-                assertEquals(forwardExpected, forwardOut[c * nParents + d], 1e-12)
-                assertEquals(backwardExpected, backwardOut[c * nParents + d], 1e-12)
+                assertEquals(forwardExpected, forwardOut[toFirst * nParents + toSecond], 1e-12)
+                assertEquals(backwardExpected, backwardOut[toFirst * nParents + toSecond], 1e-12)
             }
         }
     }

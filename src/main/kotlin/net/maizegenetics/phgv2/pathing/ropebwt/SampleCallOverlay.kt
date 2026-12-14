@@ -7,6 +7,7 @@ import htsjdk.variant.variantcontext.VariantContext
 import htsjdk.variant.vcf.VCFFileReader
 import htsjdk.variant.vcf.VCFFormatHeaderLine
 import htsjdk.variant.vcf.VCFHeaderLineType
+import net.maizegenetics.phgv2.utils.getBufferedWriter
 import java.io.File
 
 /**
@@ -61,13 +62,16 @@ class SampleCallOverlay(sampleVcf: File, private val contigRank: Map<String, Int
     /** What was done for each sample, by name. */
     val counts = mutableMapOf<String, SampleCallCounts>()
 
+    /** The sample VCF's samples, in its header's order. */
+    val sampleNames: List<String> get() = reader.fileHeader.sampleNamesInOrder
+
     init {
         // The caller has no overlay to close if construction fails, so close the reader here.
         try {
             advance()
-        } catch (e: Throwable) {
+        } catch (failure: Throwable) {
             reader.close()
-            throw e
+            throw failure
         }
     }
 
@@ -126,8 +130,8 @@ class SampleCallOverlay(sampleVcf: File, private val contigRank: Map<String, Int
         return GenotypeBuilder(sampleName).alleles(observedAlleles).attribute(SOURCE_KEY, OBSERVED).make()
     }
 
-    private fun sameGenotype(a: List<Allele>, b: List<Allele>): Boolean =
-        a.map { it.baseString }.sorted() == b.map { it.baseString }.sorted()
+    private fun sameGenotype(alleles: List<Allele>, otherAlleles: List<Allele>): Boolean =
+        alleles.map { it.baseString }.sorted() == otherAlleles.map { it.baseString }.sorted()
 
     private fun VariantContext.hasAlleleBases(allele: Allele) =
         allele.isNoCall || alleles.any { it.baseString == allele.baseString }
@@ -199,12 +203,13 @@ data class SampleCallCounts(
  * Writes [counts] as a tab-delimited table, one row per sample in name order.
  */
 fun writeSampleCallSummary(counts: Map<String, SampleCallCounts>, file: File) {
-    file.bufferedWriter().use { out ->
+    getBufferedWriter(file).use { out ->
         out.write("sample\tsample_calls\tagreed\toverwritten\tfilled\tunmatched_alleles\thalf_calls\tdiscordance\n")
-        for ((sample, c) in counts.toSortedMap()) {
-            val discordance = if (c.agreed + c.overwritten == 0L) "NA" else "%.6f".format(c.discordance)
-            out.write("$sample\t${c.sampleCalls}\t${c.agreed}\t${c.overwritten}\t${c.filled}\t" +
-                    "${c.unmatchedAlleles}\t${c.halfCalls}\t$discordance\n")
+        for ((sample, sampleCounts) in counts.toSortedMap()) {
+            val discordance = if (sampleCounts.agreed + sampleCounts.overwritten == 0L) "NA"
+                              else "%.6f".format(sampleCounts.discordance)
+            out.write("$sample\t${sampleCounts.sampleCalls}\t${sampleCounts.agreed}\t${sampleCounts.overwritten}\t" +
+                    "${sampleCounts.filled}\t${sampleCounts.unmatchedAlleles}\t${sampleCounts.halfCalls}\t$discordance\n")
         }
     }
 }

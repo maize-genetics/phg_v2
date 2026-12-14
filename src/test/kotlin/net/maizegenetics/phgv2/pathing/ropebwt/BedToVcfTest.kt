@@ -75,6 +75,25 @@ class BedToVcfTest {
     }
 
     @Test
+    fun gzippedBedFilesAreReadLikePlainOnes(@TempDir dir: File) {
+        for (bed in File(testDir).listFiles { f: File -> f.name.endsWith(".bed") }!!) {
+            java.util.zip.GZIPOutputStream(File(dir, bed.name + ".gz").outputStream()).use { it.write(bed.readBytes()) }
+        }
+        assertEquals("sample1", BedToVcf().sampleNameOf(File("sample1_imputed_path.bed.gz")))
+        assertEquals("sample2", BedToVcf().sampleNameOf(File("sample2_chr1_imputed.bed.gz")))
+        val plain = BedToVcf().readPaths(File(testDir))
+        val gzipped = BedToVcf().readPaths(dir)
+        assertEquals(plain.keys, gzipped.keys)
+        for (sample in plain.keys) {
+            assertEquals(plain[sample]!!.keys, gzipped[sample]!!.keys, sample)
+            for (contig in plain[sample]!!.keys) {
+                assertEquals(plain[sample]!![contig]!!.asMapOfRanges(), gzipped[sample]!![contig]!!.asMapOfRanges(),
+                    "$sample $contig")
+            }
+        }
+    }
+
+    @Test
     fun severalFilesForOneSampleMergeIntoOnePath() {
         val paths = BedToVcf().readPaths(File(testDir))
         assertEquals(listOf("sample1", "sample2", "sample3"), paths.keys.sorted())

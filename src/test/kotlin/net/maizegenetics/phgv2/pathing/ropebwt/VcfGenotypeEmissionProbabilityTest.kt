@@ -49,28 +49,28 @@ class VcfGenotypeEmissionProbabilityTest {
     fun aHomozygousPairPredictsExactlyOneGenotype() {
         // founder0 = allele 0, founder1 = allele 1. Sample is heterozygous 0/1, so only the pairs
         // that combine one of each explain it.
-        val p = oneSite(listOf(0 to 0, 1 to 1), 0 to 1).getDiploidEmissionProbabilityArray(0)
-        assertEquals(match, p.state(0, 1, 2), 1e-12, "(f0, f1) predicts {0,1}")
-        assertEquals(match, p.state(1, 0, 2), 1e-12, "the reversed pair predicts the same, unphased")
-        assertEquals(mismatch, p.state(0, 0, 2), 1e-12, "(f0, f0) predicts {0,0}")
-        assertEquals(mismatch, p.state(1, 1, 2), 1e-12, "(f1, f1) predicts {1,1}")
+        val emissions = oneSite(listOf(0 to 0, 1 to 1), 0 to 1).getDiploidEmissionProbabilityArray(0)
+        assertEquals(match, emissions.state(0, 1, 2), 1e-12, "(f0, f1) predicts {0,1}")
+        assertEquals(match, emissions.state(1, 0, 2), 1e-12, "the reversed pair predicts the same, unphased")
+        assertEquals(mismatch, emissions.state(0, 0, 2), 1e-12, "(f0, f0) predicts {0,0}")
+        assertEquals(mismatch, emissions.state(1, 1, 2), 1e-12, "(f1, f1) predicts {1,1}")
     }
 
     @Test
     fun aHomozygousSampleIsExplainedOnlyByTheMatchingHomozygousPair() {
-        val p = oneSite(listOf(0 to 0, 1 to 1), 1 to 1).getDiploidEmissionProbabilityArray(0)
-        assertEquals(match, p.state(1, 1, 2), 1e-12)
-        assertEquals(mismatch, p.state(0, 0, 2), 1e-12)
-        assertEquals(mismatch, p.state(0, 1, 2), 1e-12)
-        assertEquals(mismatch, p.state(1, 0, 2), 1e-12)
+        val emissions = oneSite(listOf(0 to 0, 1 to 1), 1 to 1).getDiploidEmissionProbabilityArray(0)
+        assertEquals(match, emissions.state(1, 1, 2), 1e-12)
+        assertEquals(mismatch, emissions.state(0, 0, 2), 1e-12)
+        assertEquals(mismatch, emissions.state(0, 1, 2), 1e-12)
+        assertEquals(mismatch, emissions.state(1, 0, 2), 1e-12)
     }
 
     @Test
     fun twoFoundersCarryingTheSameAlleleAreIndistinguishable() {
         // A site monomorphic across the panel discriminates between nothing, which is correct rather
         // than a defect -- it just costs time.
-        val p = oneSite(listOf(0 to 0, 0 to 0), 0 to 0).getDiploidEmissionProbabilityArray(0)
-        assertTrue(p.all { it == match }, "every state predicts {0,0}: ${p.toList()}")
+        val emissions = oneSite(listOf(0 to 0, 0 to 0), 0 to 0).getDiploidEmissionProbabilityArray(0)
+        assertTrue(emissions.all { it == match }, "every state predicts {0,0}: ${emissions.toList()}")
     }
 
     // ---------------------------------------------------------------- Mendelian sampling
@@ -104,8 +104,8 @@ class VcfGenotypeEmissionProbabilityTest {
         // The counterpart of the row above: with f0 homozygous there is only one gamete, so the
         // selfed genotype is determined. The gamete collapse is what keeps this at 1/1 rather than
         // arriving at 4/4 through a different denominator.
-        val p = oneSite(listOf(0 to 0), 0 to 0).getDiploidEmissionProbabilityArray(0)
-        assertEquals(match, p[0], 1e-12)
+        val emissions = oneSite(listOf(0 to 0), 0 to 0).getDiploidEmissionProbabilityArray(0)
+        assertEquals(match, emissions[0], 1e-12)
         assertEquals(mismatch, oneSite(listOf(0 to 0), 0 to 1).getDiploidEmissionProbabilityArray(0)[0], 1e-12)
     }
 
@@ -136,34 +136,35 @@ class VcfGenotypeEmissionProbabilityTest {
             val actual = oneSite(founders, sample).getDiploidEmissionProbabilityArray(0)
 
             // The Mendelian probability, before the pc mixing, of two founders' gamete lists.
-            fun mendel(gi: List<Int>, gj: List<Int>): Double {
+            fun mendel(firstGametes: List<Int>, secondGametes: List<Int>): Double {
                 var matches = 0
-                for (a in gi) for (b in gj) {
-                    if ((a == sample.first && b == sample.second) ||
-                        (a == sample.second && b == sample.first)) matches++
+                for (firstAllele in firstGametes) for (secondAllele in secondGametes) {
+                    if ((firstAllele == sample.first && secondAllele == sample.second) ||
+                        (firstAllele == sample.second && secondAllele == sample.first)) matches++
                 }
-                return matches.toDouble() / (gi.size * gj.size)
+                return matches.toDouble() / (firstGametes.size * secondGametes.size)
             }
             // A missing founder is replaced by each called founder in turn and the results averaged;
             // two different missing founders by every ordered pair of called founders; one missing
             // founder paired with itself by each called founder paired with itself.
             val called = founders.map { gametesByHand(it) }.filter { it.isNotEmpty() }
-            for (i in 0 until nFounders) for (j in 0 until nFounders) {
-                val gi = gametesByHand(founders[i])
-                val gj = gametesByHand(founders[j])
+            for (first in 0 until nFounders) for (second in 0 until nFounders) {
+                val firstGametes = gametesByHand(founders[first])
+                val secondGametes = gametesByHand(founders[second])
                 val expected = when {
                     called.isEmpty() -> 0.0
-                    gi.isNotEmpty() && gj.isNotEmpty() ->
-                        ln(probCorrect * mendel(gi, gj) + (1.0 - probCorrect))
-                    i == j -> ln(probCorrect * called.map { mendel(it, it) }.average() + (1.0 - probCorrect))
-                    gi.isEmpty() && gj.isEmpty() ->
-                        ln(probCorrect * called.flatMap { c -> called.map { d -> mendel(c, d) } }.average() +
-                                (1.0 - probCorrect))
-                    gi.isEmpty() -> ln(probCorrect * called.map { mendel(it, gj) }.average() + (1.0 - probCorrect))
-                    else -> ln(probCorrect * called.map { mendel(gi, it) }.average() + (1.0 - probCorrect))
+                    firstGametes.isNotEmpty() && secondGametes.isNotEmpty() ->
+                        ln(probCorrect * mendel(firstGametes, secondGametes) + (1.0 - probCorrect))
+                    first == second -> ln(probCorrect * called.map { mendel(it, it) }.average() + (1.0 - probCorrect))
+                    firstGametes.isEmpty() && secondGametes.isEmpty() ->
+                        ln(probCorrect * called.flatMap { oneFounder ->
+                            called.map { otherFounder -> mendel(oneFounder, otherFounder) }
+                        }.average() + (1.0 - probCorrect))
+                    firstGametes.isEmpty() -> ln(probCorrect * called.map { mendel(it, secondGametes) }.average() + (1.0 - probCorrect))
+                    else -> ln(probCorrect * called.map { mendel(firstGametes, it) }.average() + (1.0 - probCorrect))
                 }
-                assertEquals(expected, actual.state(i, j, nFounders), 1e-12,
-                    "founders=$founders sample=$sample state=($i,$j)")
+                assertEquals(expected, actual.state(first, second, nFounders), 1e-12,
+                    "founders=$founders sample=$sample state=($first,$second)")
             }
         }
     }
@@ -265,9 +266,9 @@ class VcfGenotypeEmissionProbabilityTest {
 
     @Test
     fun aMissingSampleGenotypeLeavesEveryStateNeutral() {
-        val p = oneSite(listOf(0 to 0, 1 to 1), MISSING.toInt() to MISSING.toInt())
+        val emissions = oneSite(listOf(0 to 0, 1 to 1), MISSING.toInt() to MISSING.toInt())
             .getDiploidEmissionProbabilityArray(0)
-        assertTrue(p.all { it == 0.0 }, "the site must carry no information: ${p.toList()}")
+        assertTrue(emissions.all { it == 0.0 }, "the site must carry no information: ${emissions.toList()}")
     }
 
     @Test
@@ -276,14 +277,14 @@ class VcfGenotypeEmissionProbabilityTest {
         // (allele 0) it completes the sample's {0,1} half the time, and paired with itself it gives a
         // homozygote, which never matches. The pairs that do not involve it are scored normally, or a
         // single gap in the panel would wipe out the whole site.
-        val p = oneSite(listOf(0 to 0, MISSING.toInt() to MISSING.toInt(), 1 to 1), 0 to 1)
+        val emissions = oneSite(listOf(0 to 0, MISSING.toInt() to MISSING.toInt(), 1 to 1), 0 to 1)
             .getDiploidEmissionProbabilityArray(0)
-        assertEquals(half, p.state(0, 1, 3), 1e-12, "missing with founder0 matches half the time")
-        assertEquals(half, p.state(1, 0, 3), 1e-12)
-        assertEquals(half, p.state(1, 2, 3), 1e-12, "and with founder2")
-        assertEquals(mismatch, p.state(1, 1, 3), 1e-12, "a missing founder selfed is a homozygote")
-        assertEquals(match, p.state(0, 2, 3), 1e-12, "founders 0 and 2 still explain {0,1}")
-        assertEquals(mismatch, p.state(0, 0, 3), 1e-12, "and are still penalised where they do not")
+        assertEquals(half, emissions.state(0, 1, 3), 1e-12, "missing with founder0 matches half the time")
+        assertEquals(half, emissions.state(1, 0, 3), 1e-12)
+        assertEquals(half, emissions.state(1, 2, 3), 1e-12, "and with founder2")
+        assertEquals(mismatch, emissions.state(1, 1, 3), 1e-12, "a missing founder selfed is a homozygote")
+        assertEquals(match, emissions.state(0, 2, 3), 1e-12, "founders 0 and 2 still explain {0,1}")
+        assertEquals(mismatch, emissions.state(0, 0, 3), 1e-12, "and are still penalised where they do not")
     }
 
     @Test
@@ -291,12 +292,12 @@ class VcfGenotypeEmissionProbabilityTest {
         // A gap in the panel is evidence neither for nor against a founder. It must score below a
         // founder that is present and right -- or the path is drawn toward founders with missing
         // data -- and above one that is present and wrong, where the panel allows either.
-        val p = oneSite(listOf(MISSING.toInt() to MISSING.toInt(), 0 to 0, 1 to 1), 1 to 1)
+        val emissions = oneSite(listOf(MISSING.toInt() to MISSING.toInt(), 0 to 0, 1 to 1), 1 to 1)
             .getDiploidEmissionProbabilityArray(0)
-        val missing = p.state(0, 0, 3)
+        val missing = emissions.state(0, 0, 3)
         assertEquals(half, missing, 1e-12, "half the called founders carry the sample's allele")
-        assertTrue(missing < p.state(2, 2, 3), "missing ($missing) must lose to present-and-right")
-        assertTrue(missing > p.state(1, 1, 3), "missing ($missing) must beat present-and-wrong")
+        assertTrue(missing < emissions.state(2, 2, 3), "missing ($missing) must lose to present-and-right")
+        assertTrue(missing > emissions.state(1, 1, 3), "missing ($missing) must beat present-and-wrong")
     }
 
     @Test
@@ -309,29 +310,29 @@ class VcfGenotypeEmissionProbabilityTest {
 
     @Test
     fun aSiteWithNoCalledFounderCarriesNoInformation() {
-        val p = oneSite(listOf(MISSING.toInt() to MISSING.toInt(), MISSING.toInt() to MISSING.toInt()), 0 to 1)
+        val emissions = oneSite(listOf(MISSING.toInt() to MISSING.toInt(), MISSING.toInt() to MISSING.toInt()), 0 to 1)
             .getDiploidEmissionProbabilityArray(0)
-        assertTrue(p.all { it == 0.0 }, "nothing to average: ${p.toList()}")
+        assertTrue(emissions.all { it == 0.0 }, "nothing to average: ${emissions.toList()}")
     }
 
     @Test
     fun anAlleleNoFounderCarriesDiscriminatesBetweenNothing() {
         // Sample carries allele 2, which no founder has. Every state mismatches, so the site is
         // uninformative rather than misleading -- no handling needed, but worth pinning.
-        val p = oneSite(listOf(0 to 0, 1 to 1), 2 to 2).getDiploidEmissionProbabilityArray(0)
-        assertTrue(p.all { it == mismatch }, "every state equally wrong: ${p.toList()}")
+        val emissions = oneSite(listOf(0 to 0, 1 to 1), 2 to 2).getDiploidEmissionProbabilityArray(0)
+        assertTrue(emissions.all { it == mismatch }, "every state equally wrong: ${emissions.toList()}")
     }
 
     // ---------------------------------------------------------------- shape and multiple sites
 
     @Test
     fun theArrayIsIndexedByOrderedPairsAsTheViterbiExpects() {
-        val p = oneSite(listOf(0 to 0, 1 to 1, 0 to 0), 0 to 1).getDiploidEmissionProbabilityArray(0)
-        assertEquals(9, p.size, "nFounders squared")
+        val emissions = oneSite(listOf(0 to 0, 1 to 1, 0 to 0), 0 to 1).getDiploidEmissionProbabilityArray(0)
+        assertEquals(9, emissions.size, "nFounders squared")
         // founders 0 and 2 both carry allele 0, so (0,1) (1,0) (2,1) (1,2) all explain {0,1}
-        assertEquals(match, p.state(2, 1, 3), 1e-12)
-        assertEquals(match, p.state(1, 2, 3), 1e-12)
-        assertEquals(mismatch, p.state(0, 2, 3), 1e-12, "two copies of allele 0 cannot give {0,1}")
+        assertEquals(match, emissions.state(2, 1, 3), 1e-12)
+        assertEquals(match, emissions.state(1, 2, 3), 1e-12)
+        assertEquals(mismatch, emissions.state(0, 2, 3), 1e-12, "two copies of allele 0 cannot give {0,1}")
     }
 
     @Test
@@ -389,9 +390,9 @@ class VcfGenotypeEmissionProbabilityTest {
         for (pc in listOf(0.9, 0.98, 0.999)) {
             val sites = ContigSites("chr1", listOf("f0", "f1"), listOf("s"), intArrayOf(10),
                 byteArrayOf(0, 0, 1, 1), byteArrayOf(0, 1))
-            val p = VcfGenotypeEmissionProbability(sites, 0, pc).getDiploidEmissionProbabilityArray(0)
-            assertEquals(0.0, p.state(0, 1, 2), 1e-12, "a match is ln(1) whatever pc is")
-            assertEquals(ln(1.0 - pc), p.state(0, 0, 2), 1e-12, "a mismatch is ln(1 - pc)")
+            val emissions = VcfGenotypeEmissionProbability(sites, 0, pc).getDiploidEmissionProbabilityArray(0)
+            assertEquals(0.0, emissions.state(0, 1, 2), 1e-12, "a match is ln(1) whatever pc is")
+            assertEquals(ln(1.0 - pc), emissions.state(0, 0, 2), 1e-12, "a mismatch is ln(1 - pc)")
         }
     }
 
