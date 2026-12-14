@@ -7,6 +7,7 @@ import htsjdk.variant.variantcontext.VariantContext
 import htsjdk.variant.vcf.VCFFileReader
 import htsjdk.variant.vcf.VCFFormatHeaderLine
 import htsjdk.variant.vcf.VCFHeaderLineType
+import net.maizegenetics.phgv2.utils.getBufferedWriter
 import java.io.File
 
 /**
@@ -60,6 +61,9 @@ class SampleCallOverlay(sampleVcf: File, private val contigRank: Map<String, Int
 
     /** What was done for each sample, by name. */
     val counts = mutableMapOf<String, SampleCallCounts>()
+
+    /** The sample VCF's samples, in its header's order. */
+    val sampleNames: List<String> get() = reader.fileHeader.sampleNamesInOrder
 
     init {
         // The caller has no overlay to close if construction fails, so close the reader here.
@@ -199,7 +203,7 @@ data class SampleCallCounts(
  * Writes [counts] as a tab-delimited table, one row per sample in name order.
  */
 fun writeSampleCallSummary(counts: Map<String, SampleCallCounts>, file: File) {
-    file.bufferedWriter().use { out ->
+    getBufferedWriter(file).use { out ->
         out.write("sample\tsample_calls\tagreed\toverwritten\tfilled\tunmatched_alleles\thalf_calls\tdiscordance\n")
         for ((sample, c) in counts.toSortedMap()) {
             val discordance = if (c.agreed + c.overwritten == 0L) "NA" else "%.6f".format(c.discordance)

@@ -160,6 +160,15 @@ class ImputePathFromVcfTest {
         assertEquals(3, counts.sitesUsed)
     }
 
+    @Test
+    fun aContigsFileMayBeGzipped(@TempDir dir: File) {
+        val plain = File(dir, "contigs.txt").apply { writeText("chr2\n\nchr1 \n") }
+        val gzipped = File(dir, "contigs.txt.gz")
+        java.util.zip.GZIPOutputStream(gzipped.outputStream()).use { it.write(plain.readBytes()) }
+        assertEquals(setOf("chr1", "chr2"), ImputePathFromVcf().buildContigSet(plain.absolutePath))
+        assertEquals(setOf("chr1", "chr2"), ImputePathFromVcf().buildContigSet(gzipped.absolutePath))
+    }
+
     // ------------------------------------------------------------------ the paths
 
     @Test

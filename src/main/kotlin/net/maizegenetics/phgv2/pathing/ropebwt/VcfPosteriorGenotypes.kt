@@ -196,8 +196,9 @@ fun writePosteriorVcf(
                     "Genotype posterior probabilities in the range 0 to 1, in the VCF genotype order"),
                 VCFFormatHeaderLine("DS", VCFHeaderLineCount.A, VCFHeaderLineType.Float,
                     "Expected count of each ALT allele (dosage), from the genotype posterior probabilities"))
-            writer.writeHeader(createGenericHeader(samples, outputContigLines(panelVcf, logger).toSet<VCFHeaderLine>() + formatLines))
             VCFFileReader(panelVcf, false).use { reader ->
+                writer.writeHeader(createGenericHeader(samples,
+                    outputContigLines(panelVcf, reader.fileHeader, logger).toSet<VCFHeaderLine>() + formatLines))
                 val alleleOf = IntArray(k)
                 for (variant in reader) {
                     if (variant.contig != currentContig) { currentContig = variant.contig; cursor.fill(0) }

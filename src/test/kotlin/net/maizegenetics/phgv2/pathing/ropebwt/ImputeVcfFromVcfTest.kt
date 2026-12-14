@@ -278,8 +278,12 @@ class ImputeVcfFromVcfTest {
         val index = htsjdk.tribble.index.IndexFactory.createIndex(compressed, htsjdk.variant.vcf.VCFCodec(),
             htsjdk.tribble.index.IndexFactory.IndexType.TABIX) as htsjdk.tribble.index.tabix.TabixIndex
         index.write(File(compressed.path + ".tbi"))
-        assertEquals(listOf("chr1", "chr2"), outputContigLines(compressed).map { it.id })
-        assertEquals(listOf("chr1", "chr2"), outputContigLines(plain).map { it.id }, "and from a scan without one")
+        fun contigNames(vcf: File) =
+            VCFFileReader(vcf, false).use { outputContigLines(vcf, it.fileHeader) }.map { it.id }
+        assertEquals(listOf("chr1", "chr2"), contigNames(compressed))
+        assertEquals(listOf("chr1", "chr2"), contigNames(plain), "and from a scan without one")
+        File(compressed.path + ".tbi").delete()
+        assertEquals(listOf("chr1", "chr2"), contigNames(compressed), "and from a scan of the compressed file")
     }
 
     // ------------------------------------------------------------------ validation
