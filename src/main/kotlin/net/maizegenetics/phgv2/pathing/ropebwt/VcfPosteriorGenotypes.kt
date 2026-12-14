@@ -28,13 +28,17 @@ import java.util.concurrent.Executors
  * all of the probability are kept. Between two markers each pair's probability is interpolated linearly
  * by distance. At a high-density site the pair probabilities are summed by the genotype each pair
  * carries there, and the most probable genotype is written, with its probability as `FORMAT/PP`.
+ * The small probability on the pairs that were not kept is spread as the model's prior, two founders
+ * drawn uniformly, so a flat posterior gives the panel's genotype frequencies rather than a confident call.
  *
  * A founder with no single allele at a site contributes nothing, so its probability goes to the
  * founders that are called instead of producing a half call.
  */
 
 /** The posterior at a contig's marker sites for one sample, kept sparse: the states of marker i are
- * `states[offsets[i] until offsets[i + 1]]`, state = first * nFounders + second. */
+ * `states[offsets[i] until offsets[i + 1]]`, state = first * nFounders + second. [probs] are the states' posterior
+ * probabilities as computed, not renormalized, so a marker's kept probabilities sum to 1 minus the mass of the
+ * states that were dropped. */
 class SparsePosterior(val positions: IntArray, val offsets: IntArray, val states: IntArray, val probs: FloatArray)
 
 /** sample -> contig -> posterior */
@@ -123,8 +127,13 @@ fun posteriorForSample(
     return SparsePosterior(positions.copyOf(), offsets, states, probs)
 }
 
-/** The most probable states holding [KEEP_MASS] of the probability (each at least [MIN_STATE_PROB]), renormalized. */
-private fun sparsify(posterior: DoubleArray): Pair<IntArray, FloatArray> {
+/**
+ * The most probable states holding [KEEP_MASS] of the probability, each at least [MIN_STATE_PROB], with their
+ * probabilities unchanged; the single most probable state when none reaches the floor. Not renormalized: in a large
+ * model a flat posterior (an uninformative stretch, an all-missing sample) has every state below the floor, and
+ * renormalizing the one state kept would make it certain.
+ */
+internal fun sparsify(posterior: DoubleArray): Pair<IntArray, FloatArray> {
     val candidates = posterior.indices.filter { posterior[it] >= MIN_STATE_PROB }.sortedByDescending { posterior[it] }
     val kept = ArrayList<Int>()
     var mass = 0.0
@@ -132,8 +141,62 @@ private fun sparsify(posterior: DoubleArray): Pair<IntArray, FloatArray> {
         kept.add(state); mass += posterior[state]
         if (mass >= KEEP_MASS) break
     }
-    if (kept.isEmpty()) { kept.add(posterior.indices.maxBy { posterior[it] }); mass = posterior[kept[0]] }
-    return kept.toIntArray() to FloatArray(kept.size) { index -> (posterior[kept[index]] / mass).toFloat() }
+    if (kept.isEmpty()) kept.add(posterior.indices.maxBy { posterior[it] })
+    return kept.toIntArray() to FloatArray(kept.size) { index -> posterior[kept[index]].toFloat() }
+}
+
+/**
+ * Adds one sample's genotype probabilities at a site into [genotypeProb] (indexed `lowAllele * nAlleles + highAllele`)
+ * and returns the called mass: the probability on founder pairs whose founders both have a single allele here, which
+ * [genotypeProb] is later divided by. 0.0 means no kept pair is called, and the genotype is missing.
+ *
+ * The site takes the states of [leftMarker] and [rightMarker], weighted 1 - [rightWeight] and [rightWeight]. The mass a
+ * marker dropped when it was made sparse (1 minus its kept probabilities) is given the model's prior, two founders
+ * drawn uniformly: each ordered allele pair gets the product of the alleles' shares in [alleleShare].
+ *
+ * @param founderAllele each founder's single allele index at the site, or -1
+ * @param alleleShare each allele's share of all founders at the site (uncalled founders count in the total)
+ */
+internal fun addGenotypeProbabilities(
+    posterior: SparsePosterior,
+    leftMarker: Int,
+    rightMarker: Int,
+    rightWeight: Double,
+    founderAllele: IntArray,
+    alleleShare: DoubleArray,
+    genotypeProb: DoubleArray
+): Double {
+    val nFounders = founderAllele.size
+    val nAlleles = alleleShare.size
+    var calledMass = 0.0
+    var droppedMass = 0.0
+    fun addMarker(marker: Int, weight: Double) {
+        if (weight == 0.0) return
+        var keptMass = 0.0
+        for (entry in posterior.offsets[marker] until posterior.offsets[marker + 1]) {
+            keptMass += posterior.probs[entry]
+            val state = posterior.states[entry]
+            val firstAllele = founderAllele[state / nFounders]
+            val secondAllele = founderAllele[state % nFounders]
+            if (firstAllele < 0 || secondAllele < 0) continue
+            val probability = weight * posterior.probs[entry]
+            genotypeProb[minOf(firstAllele, secondAllele) * nAlleles + maxOf(firstAllele, secondAllele)] += probability
+            calledMass += probability
+        }
+        droppedMass += weight * maxOf(0.0, 1.0 - keptMass)
+    }
+    addMarker(leftMarker, 1.0 - rightWeight)
+    if (rightMarker != leftMarker) addMarker(rightMarker, rightWeight)
+    // With no kept pair called the site stays missing, rather than a call made from the prior alone.
+    if (calledMass == 0.0 || droppedMass == 0.0) return calledMass
+    for (firstAllele in 0 until nAlleles) {
+        for (secondAllele in 0 until nAlleles) {
+            val probability = droppedMass * alleleShare[firstAllele] * alleleShare[secondAllele]
+            genotypeProb[minOf(firstAllele, secondAllele) * nAlleles + maxOf(firstAllele, secondAllele)] += probability
+            calledMass += probability
+        }
+    }
+    return calledMass
 }
 
 /** Formats [value] with four decimals, independent of the default locale. */
@@ -225,6 +288,8 @@ fun writePosteriorVcf(
                         founderAllele[founder] = alleleIndexByFounder[founderNames[founder]] ?: -1
                     }
                     val nAlleles = variant.nAlleles
+                    val alleleShare = DoubleArray(nAlleles)
+                    for (allele in founderAllele) if (allele >= 0) alleleShare[allele] += 1.0 / nFounders
                     val genotypeProb = DoubleArray(nAlleles * nAlleles)
                     val genotypes = ArrayList<Genotype>(samples.size)
                     val position = variant.start
@@ -249,23 +314,8 @@ fun writePosteriorVcf(
                             }
                         } ?: continue
                         genotypeProb.fill(0.0)
-                        var calledMass = 0.0
-                        fun addMarker(marker: Int, weight: Double) {
-                            if (weight == 0.0) return
-                            for (entry in samplePosterior.offsets[marker] until samplePosterior.offsets[marker + 1]) {
-                                val state = samplePosterior.states[entry]
-                                val firstAllele = founderAllele[state / nFounders]
-                                val secondAllele = founderAllele[state % nFounders]
-                                if (firstAllele < 0 || secondAllele < 0) continue
-                                val probability = weight * samplePosterior.probs[entry]
-                                val lowAllele = minOf(firstAllele, secondAllele)
-                                val highAllele = maxOf(firstAllele, secondAllele)
-                                genotypeProb[lowAllele * nAlleles + highAllele] += probability
-                                calledMass += probability
-                            }
-                        }
-                        addMarker(leftMarker, 1.0 - rightWeight)
-                        if (rightMarker != leftMarker) addMarker(rightMarker, rightWeight)
+                        val calledMass = addGenotypeProbabilities(samplePosterior, leftMarker, rightMarker,
+                            rightWeight, founderAllele, alleleShare, genotypeProb)
                         if (calledMass <= 0.0) {
                             genotypes.add(GenotypeBuilder(sample).alleles(listOf(Allele.NO_CALL, Allele.NO_CALL)).make())
                             continue

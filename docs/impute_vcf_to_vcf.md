@@ -273,7 +273,11 @@ of each genotype the pairs carry there and writes the most probable one.
 This changes the output in three ways:
 
 * Every genotype has a `PP` FORMAT field: the probability of the
-  written genotype, from 0 to 1.
+  written genotype, from 0 to 1. Where the data say little about the
+  founder pair (a stretch with no informative sites, a sample with
+  mostly missing data), `PP`, `GP` and `DS` move toward the panel's own
+  genotype frequencies, rather than reporting one founder pair with
+  certainty.
 * There are no half calls. A founder with no single allele at a site
   (no call, or heterozygous) contributes nothing there, and the
   probability goes to the pairs whose founders are called. A genotype

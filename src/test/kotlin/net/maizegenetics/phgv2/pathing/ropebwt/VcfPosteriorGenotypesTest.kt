@@ -1,6 +1,7 @@
 package net.maizegenetics.phgv2.pathing.ropebwt
 
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import kotlin.math.exp
 import kotlin.math.ln
@@ -70,9 +71,91 @@ class VcfPosteriorGenotypesTest {
                 got[result.states[entry]] = result.probs[entry].toDouble()
             }
             for (state in 0 until nStates) {
-                // sparsify drops states below 1e-5 and renormalizes, so compare at float precision
+                // sparsify keeps every state here (none is below 1e-5) as a float, so compare at float precision
                 assertEquals(expected[marker][state] / total, got[state], 1e-4, "position $marker state $state")
             }
         }
+    }
+
+    /** Two founders per allele list, alternating 0 and 1, and each allele's share of all founders. */
+    private fun alternatingPanel(nFounders: Int): Pair<IntArray, DoubleArray> {
+        val founderAllele = IntArray(nFounders) { founder -> founder % 2 }
+        val alleleShare = DoubleArray(2)
+        for (allele in founderAllele) alleleShare[allele] += 1.0 / nFounders
+        return founderAllele to alleleShare
+    }
+
+    /** One marker holding the states and probabilities that [sparsify] kept. */
+    private fun oneMarker(kept: Pair<IntArray, FloatArray>) =
+        SparsePosterior(intArrayOf(100), intArrayOf(0, kept.first.size), kept.first, kept.second)
+
+    /**
+     * A flat posterior over 317 founders (100,489 states, each below the 1e-5 floor) keeps one state at its own small
+     * probability, and the site gets the panel's genotype frequencies -- not that state's genotype with PP 1.
+     */
+    @Test
+    fun aFlatPosteriorInALargeModelIsNotMadeCertain() {
+        val nFounders = 317
+        val nStates = nFounders * nFounders
+        val kept = sparsify(DoubleArray(nStates) { 1.0 / nStates })
+        assertEquals(1, kept.first.size)
+        assertEquals(1.0 / nStates, kept.second[0].toDouble(), 1e-9)
+
+        val (founderAllele, alleleShare) = alternatingPanel(nFounders)
+        val genotypeProb = DoubleArray(4)
+        val calledMass = addGenotypeProbabilities(oneMarker(kept), 0, 0, 0.0, founderAllele, alleleShare, genotypeProb)
+        val share0 = alleleShare[0]
+        val share1 = alleleShare[1]
+        assertEquals(share0 * share0, genotypeProb[0 * 2 + 0] / calledMass, 1e-4)
+        assertEquals(2 * share0 * share1, genotypeProb[0 * 2 + 1] / calledMass, 1e-4)
+        assertEquals(share1 * share1, genotypeProb[1 * 2 + 1] / calledMass, 1e-4)
+        val (gp, ds) = gpAndDs(genotypeProb, 2, calledMass)
+        assertEquals("0.2516,0.5000,0.2484", gp) // 159 and 158 of 317 founders carry allele 0 and 1
+        assertEquals("0.9968", ds) // 2 * 158 / 317
+    }
+
+    /** A confident posterior keeps its call: the mass dropped below KEEP_MASS barely moves PP. */
+    @Test
+    fun aConfidentPosteriorKeepsItsCall() {
+        val nFounders = 4
+        val posterior = DoubleArray(nFounders * nFounders) { 1e-5 / 15 }
+        posterior[1 * nFounders + 1] = 1.0 - 1e-5 // founder 1 is homozygous for allele 1
+        val kept = sparsify(posterior)
+        assertEquals(1, kept.first.size)
+
+        val (founderAllele, alleleShare) = alternatingPanel(nFounders)
+        val genotypeProb = DoubleArray(4)
+        val calledMass = addGenotypeProbabilities(oneMarker(kept), 0, 0, 0.0, founderAllele, alleleShare, genotypeProb)
+        assertEquals(1.0, calledMass, 1e-6)
+        assertTrue(genotypeProb[1 * 2 + 1] / calledMass > 0.99999)
+    }
+
+    /** Where no kept pair is called the site stays missing, even though the dropped mass could be given the prior. */
+    @Test
+    fun noCalledPairLeavesTheSiteMissing() {
+        val founderAllele = intArrayOf(-1, 0, 1)
+        val alleleShare = doubleArrayOf(1.0 / 3, 1.0 / 3)
+        val posterior = SparsePosterior(intArrayOf(100), intArrayOf(0, 1), intArrayOf(0 * 3 + 0), floatArrayOf(0.9f))
+        val genotypeProb = DoubleArray(4)
+        assertEquals(0.0, addGenotypeProbabilities(posterior, 0, 0, 0.0, founderAllele, alleleShare, genotypeProb))
+        assertTrue(genotypeProb.all { it == 0.0 })
+    }
+
+    /** Between two markers the dropped mass is interpolated like the kept states. */
+    @Test
+    fun droppedMassIsInterpolatedBetweenMarkers() {
+        // founders 0 and 1 carry allele 0 and 1; marker 0 keeps all its mass on (0, 0), marker 1 keeps 0.5 on (1, 1)
+        val founderAllele = intArrayOf(0, 1)
+        val alleleShare = doubleArrayOf(0.5, 0.5)
+        val posterior = SparsePosterior(intArrayOf(100, 200), intArrayOf(0, 1, 2),
+            intArrayOf(0 * 2 + 0, 1 * 2 + 1), floatArrayOf(1.0f, 0.5f))
+        val genotypeProb = DoubleArray(4)
+        // a site a quarter of the way along: weights 0.75 and 0.25, so 0.25 * 0.5 of the mass was dropped
+        val calledMass = addGenotypeProbabilities(posterior, 0, 1, 0.25, founderAllele, alleleShare, genotypeProb)
+        val dropped = 0.25 * 0.5
+        assertEquals(0.75 + 0.25 * 0.5 + dropped, calledMass, 1e-9)
+        assertEquals(0.75 + dropped * 0.25, genotypeProb[0 * 2 + 0], 1e-9)
+        assertEquals(dropped * 0.5, genotypeProb[0 * 2 + 1], 1e-9)
+        assertEquals(0.25 * 0.5 + dropped * 0.25, genotypeProb[1 * 2 + 1], 1e-9)
     }
 }
