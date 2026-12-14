@@ -265,7 +265,7 @@ fun imputeFounderPaths(
             }
             contigPaths.forEachIndexed { sampleIndex, future ->
                 // a failure inside a worker is reported as itself, not wrapped
-                val sampleIntervals = try { future.get() } catch (e: ExecutionException) { throw e.cause ?: e }
+                val sampleIntervals = try { future.get() } catch (failure: ExecutionException) { throw failure.cause ?: failure }
                 intervals.getOrPut(sites.sampleNames[sampleIndex]) { mutableListOf() }.addAll(sampleIntervals)
             }
             logger.info("${sites.contig}: ${sites.nSites} sites, ${sites.nSamples} samples, " +

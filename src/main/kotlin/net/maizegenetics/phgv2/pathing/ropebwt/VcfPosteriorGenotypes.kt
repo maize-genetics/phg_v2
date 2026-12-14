@@ -67,7 +67,7 @@ fun imputeFounderPosteriors(
                 })
             }
             futures.forEachIndexed { sampleIndex, future ->
-                val posterior = try { future.get() } catch (e: ExecutionException) { throw e.cause ?: e }
+                val posterior = try { future.get() } catch (failure: ExecutionException) { throw failure.cause ?: failure }
                 result.getOrPut(sites.sampleNames[sampleIndex]) { mutableMapOf() }[sites.contig] = posterior
             }
             logger.info("${sites.contig}: posteriors for ${sites.nSamples} samples at ${sites.nSites} sites, " +
@@ -93,32 +93,32 @@ fun imputeFounderPosteriors(
  * @param lnSwitch per-marker log probability that one haplotype switches to one particular other founder
  */
 fun posteriorForSample(
-    k: Int,
+    nFounders: Int,
     positions: IntArray,
     lnEmission: (Int) -> DoubleArray,
     lnNoSwitch: DoubleArray,
     lnSwitch: DoubleArray
 ): SparsePosterior {
-    val n = positions.size
-    val nStates = k * k
-    val keptStates = arrayOfNulls<IntArray>(n)
-    val keptProbs = arrayOfNulls<FloatArray>(n)
+    val nMarkers = positions.size
+    val nStates = nFounders * nFounders
+    val keptStates = arrayOfNulls<IntArray>(nMarkers)
+    val keptProbs = arrayOfNulls<FloatArray>(nMarkers)
     // A SwitchTransitionStep holds a working buffer, so each sample gets its own.
-    PositionalForwardBackward(nStates, n, DoubleArray(nStates) { 1.0 / nStates },
-        SwitchTransitionStep(k, true, lnNoSwitch, lnSwitch), lnEmission)
+    PositionalForwardBackward(nStates, nMarkers, DoubleArray(nStates) { 1.0 / nStates },
+        SwitchTransitionStep(nFounders, true, lnNoSwitch, lnSwitch), lnEmission)
         .forEachPosterior { marker, posterior ->
             val (states, probs) = sparsify(posterior)
             keptStates[marker] = states
             keptProbs[marker] = probs
         }
 
-    val offsets = IntArray(n + 1)
-    for (i in 0 until n) offsets[i + 1] = offsets[i] + keptStates[i]!!.size
-    val states = IntArray(offsets[n])
-    val probs = FloatArray(offsets[n])
-    for (i in 0 until n) {
-        keptStates[i]!!.copyInto(states, offsets[i])
-        keptProbs[i]!!.copyInto(probs, offsets[i])
+    val offsets = IntArray(nMarkers + 1)
+    for (marker in 0 until nMarkers) offsets[marker + 1] = offsets[marker] + keptStates[marker]!!.size
+    val states = IntArray(offsets[nMarkers])
+    val probs = FloatArray(offsets[nMarkers])
+    for (marker in 0 until nMarkers) {
+        keptStates[marker]!!.copyInto(states, offsets[marker])
+        keptProbs[marker]!!.copyInto(probs, offsets[marker])
     }
     return SparsePosterior(positions.copyOf(), offsets, states, probs)
 }
@@ -128,19 +128,19 @@ private fun sparsify(posterior: DoubleArray): Pair<IntArray, FloatArray> {
     val candidates = posterior.indices.filter { posterior[it] >= MIN_STATE_PROB }.sortedByDescending { posterior[it] }
     val kept = ArrayList<Int>()
     var mass = 0.0
-    for (s in candidates) {
-        kept.add(s); mass += posterior[s]
+    for (state in candidates) {
+        kept.add(state); mass += posterior[state]
         if (mass >= KEEP_MASS) break
     }
     if (kept.isEmpty()) { kept.add(posterior.indices.maxBy { posterior[it] }); mass = posterior[kept[0]] }
-    return kept.toIntArray() to FloatArray(kept.size) { (posterior[kept[it]] / mass).toFloat() }
+    return kept.toIntArray() to FloatArray(kept.size) { index -> (posterior[kept[index]] / mass).toFloat() }
 }
 
 /** Formats [value] with four decimals, independent of the default locale. */
 private fun format4(value: Double) = String.format(Locale.ROOT, "%.4f", value)
 
 /**
- * `FORMAT/GP` and `FORMAT/DS` for one sample at one site, from [genotypeProb] (indexed `lo * nAlleles + hi`)
+ * `FORMAT/GP` and `FORMAT/DS` for one sample at one site, from [genotypeProb] (indexed `lowAllele * nAlleles + highAllele`)
  * divided by [calledMass].
  *
  * GP lists every unordered genotype in VCF order -- genotype (j, k), j <= k, at index `k(k+1)/2 + j` -- as
@@ -150,21 +150,24 @@ private fun format4(value: Double) = String.format(Locale.ROOT, "%.4f", value)
 internal fun gpAndDs(genotypeProb: DoubleArray, nAlleles: Int, calledMass: Double): Pair<String, String> {
     val gp = DoubleArray(nAlleles * (nAlleles + 1) / 2)
     val dosage = DoubleArray(nAlleles)
-    for (lo in 0 until nAlleles) {
-        for (hi in lo until nAlleles) {
-            val p = genotypeProb[lo * nAlleles + hi] / calledMass
-            gp[hi * (hi + 1) / 2 + lo] = p
-            dosage[lo] += p
-            dosage[hi] += p
+    for (lowAllele in 0 until nAlleles) {
+        for (highAllele in lowAllele until nAlleles) {
+            val probability = genotypeProb[lowAllele * nAlleles + highAllele] / calledMass
+            gp[highAllele * (highAllele + 1) / 2 + lowAllele] = probability
+            dosage[lowAllele] += probability
+            dosage[highAllele] += probability
         }
     }
-    return gp.joinToString(",") { format4(it) } to (1 until nAlleles).joinToString(",") { format4(dosage[it]) }
+    return gp.joinToString(",") { format4(it) } to
+            (1 until nAlleles).joinToString(",") { altAllele -> format4(dosage[altAllele]) }
 }
 
 /**
  * Streams [panelVcf] and writes, for every sample, the most probable genotype under its interpolated
  * posterior, with `FORMAT/PP` the probability of that genotype among the called mass. With
  * [writeProbabilities], every called genotype also carries `FORMAT/GP` and `FORMAT/DS`; see [gpAndDs].
+ *
+ * [panelVcf] must be coordinate sorted within each contig; a site out of order fails.
  */
 fun writePosteriorVcf(
     panelVcf: File,
@@ -176,7 +179,7 @@ fun writePosteriorVcf(
     logger: org.apache.logging.log4j.Logger = LogManager.getLogger("WritePosteriorVcf")
 ) {
     val samples = posteriors.keys.sorted()
-    val k = founderNames.size
+    val nFounders = founderNames.size
     val outputType = if (outputFile.name.endsWith("gz")) VariantContextWriterBuilder.OutputType.BLOCK_COMPRESSED_VCF
                      else VariantContextWriterBuilder.OutputType.VCF
     val ppLine = VCFFormatHeaderLine("PP", 1, VCFHeaderLineType.Float,
@@ -185,6 +188,7 @@ fun writePosteriorVcf(
     // per sample, the index of the first marker at or after the current site, reset per contig
     val cursor = IntArray(samples.size)
     var currentContig = ""
+    var lastPosition = 0
     VariantContextWriterBuilder()
         .unsetOption(Options.INDEX_ON_THE_FLY)
         .setOutputFile(outputFile)
@@ -199,56 +203,77 @@ fun writePosteriorVcf(
             VCFFileReader(panelVcf, false).use { reader ->
                 writer.writeHeader(createGenericHeader(samples,
                     outputContigLines(panelVcf, reader.fileHeader, logger).toSet<VCFHeaderLine>() + formatLines))
-                val alleleOf = IntArray(k)
+                val founderAllele = IntArray(nFounders)
                 for (variant in reader) {
-                    if (variant.contig != currentContig) { currentContig = variant.contig; cursor.fill(0) }
-                    // each founder's single allele index at this site, or -1
-                    val byName = HashMap<String, Int>(variant.nSamples * 2)
-                    for (g in variant.genotypes) {
-                        val called = g.alleles.filterNot { it.isNoCall }.distinct()
-                        if (called.size == 1) byName[g.sampleName] = variant.getAlleleIndex(called[0])
+                    if (variant.contig != currentContig) { currentContig = variant.contig; cursor.fill(0); lastPosition = 0 }
+                    // The cursors only move forward, so a site before the last one would be placed between
+                    // the wrong markers, with a negative interpolation weight and a PP above 1.
+                    require(variant.start >= lastPosition) {
+                        "${panelVcf.name} is not coordinate sorted: ${variant.contig}:${variant.start} follows " +
+                                "position $lastPosition, so its sites could not be placed between the path's markers."
                     }
-                    for (f in 0 until k) alleleOf[f] = byName[founderNames[f]] ?: -1
+                    lastPosition = variant.start
+                    // each founder's single allele index at this site, or -1
+                    val alleleIndexByFounder = HashMap<String, Int>(variant.nSamples * 2)
+                    for (panelGenotype in variant.genotypes) {
+                        val called = panelGenotype.alleles.filterNot { it.isNoCall }.distinct()
+                        if (called.size == 1) {
+                            alleleIndexByFounder[panelGenotype.sampleName] = variant.getAlleleIndex(called[0])
+                        }
+                    }
+                    for (founder in 0 until nFounders) {
+                        founderAllele[founder] = alleleIndexByFounder[founderNames[founder]] ?: -1
+                    }
                     val nAlleles = variant.nAlleles
                     val genotypeProb = DoubleArray(nAlleles * nAlleles)
                     val genotypes = ArrayList<Genotype>(samples.size)
                     val position = variant.start
-                    for ((si, sample) in samples.withIndex()) {
-                        val post = posteriors[sample]?.get(variant.contig) ?: continue
-                        val pos = post.positions
-                        var c = cursor[si]
-                        while (c < pos.size && pos[c] < position) c++
-                        cursor[si] = c
-                        // bracketing markers and weights
-                        val (left, right, wRight) = when {
-                            c < pos.size && pos[c] == position -> Triple(c, c, 0.0)
-                            c == 0 -> if (extendToContigEnds) Triple(0, 0, 0.0) else null
-                            c == pos.size -> if (extendToContigEnds) Triple(pos.size - 1, pos.size - 1, 0.0) else null
-                            else -> Triple(c - 1, c, (position - pos[c - 1]).toDouble() / (pos[c] - pos[c - 1]))
+                    for ((sampleIndex, sample) in samples.withIndex()) {
+                        val samplePosterior = posteriors[sample]?.get(variant.contig) ?: continue
+                        val markerPositions = samplePosterior.positions
+                        val nMarkers = markerPositions.size
+                        var nextMarker = cursor[sampleIndex]
+                        while (nextMarker < nMarkers && markerPositions[nextMarker] < position) nextMarker++
+                        cursor[sampleIndex] = nextMarker
+                        // the markers bracketing this site, and the right one's interpolation weight
+                        val (leftMarker, rightMarker, rightWeight) = when {
+                            nextMarker < nMarkers && markerPositions[nextMarker] == position ->
+                                Triple(nextMarker, nextMarker, 0.0)
+                            nextMarker == 0 -> if (extendToContigEnds) Triple(0, 0, 0.0) else null
+                            nextMarker == nMarkers ->
+                                if (extendToContigEnds) Triple(nMarkers - 1, nMarkers - 1, 0.0) else null
+                            else -> {
+                                val leftPosition = markerPositions[nextMarker - 1]
+                                Triple(nextMarker - 1, nextMarker,
+                                    (position - leftPosition).toDouble() / (markerPositions[nextMarker] - leftPosition))
+                            }
                         } ?: continue
                         genotypeProb.fill(0.0)
                         var calledMass = 0.0
-                        fun add(marker: Int, weight: Double) {
+                        fun addMarker(marker: Int, weight: Double) {
                             if (weight == 0.0) return
-                            for (j in post.offsets[marker] until post.offsets[marker + 1]) {
-                                val s = post.states[j]
-                                val a = alleleOf[s / k]
-                                val b = alleleOf[s % k]
-                                if (a < 0 || b < 0) continue
-                                val p = weight * post.probs[j]
-                                val lo = minOf(a, b); val hi = maxOf(a, b)
-                                genotypeProb[lo * nAlleles + hi] += p
-                                calledMass += p
+                            for (entry in samplePosterior.offsets[marker] until samplePosterior.offsets[marker + 1]) {
+                                val state = samplePosterior.states[entry]
+                                val firstAllele = founderAllele[state / nFounders]
+                                val secondAllele = founderAllele[state % nFounders]
+                                if (firstAllele < 0 || secondAllele < 0) continue
+                                val probability = weight * samplePosterior.probs[entry]
+                                val lowAllele = minOf(firstAllele, secondAllele)
+                                val highAllele = maxOf(firstAllele, secondAllele)
+                                genotypeProb[lowAllele * nAlleles + highAllele] += probability
+                                calledMass += probability
                             }
                         }
-                        add(left, 1.0 - wRight)
-                        if (right != left) add(right, wRight)
+                        addMarker(leftMarker, 1.0 - rightWeight)
+                        if (rightMarker != leftMarker) addMarker(rightMarker, rightWeight)
                         if (calledMass <= 0.0) {
                             genotypes.add(GenotypeBuilder(sample).alleles(listOf(Allele.NO_CALL, Allele.NO_CALL)).make())
                             continue
                         }
                         var best = 0
-                        for (g in genotypeProb.indices) if (genotypeProb[g] > genotypeProb[best]) best = g
+                        for (genotypeIndex in genotypeProb.indices) {
+                            if (genotypeProb[genotypeIndex] > genotypeProb[best]) best = genotypeIndex
+                        }
                         val alleles = listOf(variant.getAlleles()[best / nAlleles], variant.getAlleles()[best % nAlleles])
                         val builder = GenotypeBuilder(sample).alleles(alleles)
                             .attribute("PP", format4(genotypeProb[best] / calledMass))

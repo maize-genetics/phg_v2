@@ -12,20 +12,20 @@ import net.maizegenetics.phgv2.pathing.ropebwt.SelfingTransitions.Companion.BB
 class SelfingTransitionsTest {
 
     /** First-order rate per unit r, read off the exact transition at a small r. */
-    private fun rate(model: SelfingTransitions, from: Int, to: Int, r: Double = 1e-9) =
-        model.biparentalTransitions(r)[from * 4 + to] / r
+    private fun rate(model: SelfingTransitions, from: Int, to: Int, recombinationFraction: Double = 1e-9) =
+        model.biparentalTransitions(recombinationFraction)[from * 4 + to] / recombinationFraction
 
     @Test
     fun theFirstOrderRatesMatchTheClosedForms() {
-        for (n in 1..8) {
-            val model = SelfingTransitions(n, 2)
-            val tag = "N=$n"
-            val twoN = 2.0.pow(n)
-            assertEquals((2 * twoN - 2 * n - 2) / (twoN - 1), rate(model, AA, BB), 1e-6, tag)
-            assertEquals(n / (twoN - 1), rate(model, AA, AB), 1e-6, tag)
-            assertEquals(n / (twoN - 1), rate(model, AA, BA), 1e-6, tag)
-            assertEquals(n.toDouble(), rate(model, AB, AA), 1e-6, tag)
-            assertEquals(n.toDouble(), rate(model, AB, BB), 1e-6, tag)
+        for (generations in 1..8) {
+            val model = SelfingTransitions(generations, 2)
+            val tag = "N=$generations"
+            val twoN = 2.0.pow(generations)
+            assertEquals((2 * twoN - 2 * generations - 2) / (twoN - 1), rate(model, AA, BB), 1e-6, tag)
+            assertEquals(generations / (twoN - 1), rate(model, AA, AB), 1e-6, tag)
+            assertEquals(generations / (twoN - 1), rate(model, AA, BA), 1e-6, tag)
+            assertEquals(generations.toDouble(), rate(model, AB, AA), 1e-6, tag)
+            assertEquals(generations.toDouble(), rate(model, AB, BB), 1e-6, tag)
             assertEquals(0.0, rate(model, AB, BA), 1e-6, "$tag: a phase swap needs two recombinations")
             assertEquals(model.biparentalTransitions(1e-9)[BB * 4 + AA], model.biparentalTransitions(1e-9)[AA * 4 + BB],
                 1e-20, "$tag: the founders are symmetric")
@@ -37,47 +37,49 @@ class SelfingTransitionsTest {
         // Expected breakpoints over a length L at small r per unit: the stationary flow out of each
         // class. "Crossovers Under Selfing" gives these per 50 cM arm.
         val expected = mapOf(3 to Pair(0.5, 0.75), 4 to Pair(11.0 / 16, 0.5), 5 to Pair(0.8125, 0.3125))
-        for ((n, homHet) in expected) {
-            val model = SelfingTransitions(n, 2)
-            val h = model.heterozygosity
-            val homozygous = (1 - h) * rate(model, AA, BB) * 0.5
-            val heterozygous = ((1 - h) * 2 * rate(model, AA, AB) + h * 2 * rate(model, AB, AA)) * 0.5
-            assertEquals(homHet.first, homozygous, 1e-4, "homozygous breakpoints, N=$n")
-            assertEquals(homHet.second, heterozygous, 1e-4, "heterozygous breakpoints, N=$n")
+        for ((generations, homHet) in expected) {
+            val model = SelfingTransitions(generations, 2)
+            val heterozygosity = model.heterozygosity
+            val homozygous = (1 - heterozygosity) * rate(model, AA, BB) * 0.5
+            val heterozygous =
+                ((1 - heterozygosity) * 2 * rate(model, AA, AB) + heterozygosity * 2 * rate(model, AB, AA)) * 0.5
+            assertEquals(homHet.first, homozygous, 1e-4, "homozygous breakpoints, N=$generations")
+            assertEquals(homHet.second, heterozygous, 1e-4, "heterozygous breakpoints, N=$generations")
         }
     }
 
     @Test
     fun everyRowIsADistribution() {
-        for (n in listOf(1, 3, 5, 12)) for (r in listOf(1e-22, 1e-6, 0.01, 0.3, 0.5)) {
-            val p = SelfingTransitions(n, 2).biparentalTransitions(r)
+        for (generations in listOf(1, 3, 5, 12)) for (recombinationFraction in listOf(1e-22, 1e-6, 0.01, 0.3, 0.5)) {
+            val transitions = SelfingTransitions(generations, 2).biparentalTransitions(recombinationFraction)
             for (from in 0 until 4) {
-                assertEquals(1.0, (0 until 4).sumOf { p[from * 4 + it] }, 1e-12, "N=$n r=$r from=$from")
-                assertTrue((0 until 4).all { p[from * 4 + it] >= 0.0 }, "N=$n r=$r from=$from")
+                val tag = "N=$generations r=$recombinationFraction from=$from"
+                assertEquals(1.0, (0 until 4).sumOf { transitions[from * 4 + it] }, 1e-12, tag)
+                assertTrue((0 until 4).all { transitions[from * 4 + it] >= 0.0 }, tag)
             }
         }
-        for (k in 1..4) {
-            val model = SelfingTransitions(4, k)
+        for (nFounders in 1..4) {
+            val model = SelfingTransitions(4, nFounders)
             val matrix = model.logMatrix(0.02)
-            val nStates = k * k
+            val nStates = nFounders * nFounders
             for (from in 0 until nStates) {
                 assertEquals(1.0, (0 until nStates).sumOf { exp(matrix[from * nStates + it]) }, 1e-12,
-                    "K=$k from=$from")
+                    "K=$nFounders from=$from")
             }
         }
     }
 
     @Test
     fun theInitialProbabilitiesAreTheStationaryDistribution() {
-        for (k in 2..4) for (n in listOf(1, 4, 5)) {
-            val model = SelfingTransitions(n, k)
-            val nStates = k * k
+        for (nFounders in 2..4) for (generations in listOf(1, 4, 5)) {
+            val model = SelfingTransitions(generations, nFounders)
+            val nStates = nFounders * nFounders
             val initial = model.initialLogProbabilities().map { exp(it) }
-            assertEquals(1.0, initial.sum(), 1e-12, "K=$k N=$n")
+            assertEquals(1.0, initial.sum(), 1e-12, "K=$nFounders N=$generations")
             val matrix = model.logMatrix(0.05)
             for (to in 0 until nStates) {
                 val flow = (0 until nStates).sumOf { initial[it] * exp(matrix[it * nStates + to]) }
-                assertEquals(initial[to], flow, 1e-12, "K=$k N=$n state=$to")
+                assertEquals(initial[to], flow, 1e-12, "K=$nFounders N=$generations state=$to")
             }
         }
     }
@@ -86,8 +88,9 @@ class SelfingTransitionsTest {
     fun manyGenerationsApproachTheRecombinantInbredLine() {
         // Haldane and Waddington: a RIL by selfing has R = 2r / (1 + 2r) between two loci.
         val model = SelfingTransitions(40, 2)
-        for (r in listOf(0.01, 0.1, 0.3)) {
-            assertEquals(2 * r / (1 + 2 * r), model.biparentalTransitions(r)[AA * 4 + BB], 1e-9, "r=$r")
+        for (recombinationFraction in listOf(0.01, 0.1, 0.3)) {
+            assertEquals(2 * recombinationFraction / (1 + 2 * recombinationFraction),
+                model.biparentalTransitions(recombinationFraction)[AA * 4 + BB], 1e-9, "r=$recombinationFraction")
         }
         assertEquals(0.0, model.biparentalTransitions(0.1)[AA * 4 + AB], 1e-9)
     }
@@ -95,11 +98,11 @@ class SelfingTransitionsTest {
     @Test
     fun unlinkedLociAreIndependent() {
         val model = SelfingTransitions(5, 2)
-        val p = model.biparentalTransitions(0.5)
-        val h = model.heterozygosity
+        val transitions = model.biparentalTransitions(0.5)
+        val heterozygosity = model.heterozygosity
         for (from in 0 until 4) {
-            assertEquals((1 - h) / 2, p[from * 4 + AA], 1e-12)
-            assertEquals(h / 2, p[from * 4 + AB], 1e-12)
+            assertEquals((1 - heterozygosity) / 2, transitions[from * 4 + AA], 1e-12)
+            assertEquals(heterozygosity / 2, transitions[from * 4 + AB], 1e-12)
         }
     }
 
@@ -107,12 +110,12 @@ class SelfingTransitionsTest {
     fun theTinyRatesATunedProbSwitchGivesKeepTheirPrecision() {
         // At the default --prob-switch, 1e-16 per Mb, a 256 bp step is r of about 2.6e-20.
         val model = SelfingTransitions(5, 2)
-        val r = SelfingTransitions.recombinationFraction(256.0, 1e-16, 1e6)
-        assertEquals(2.56e-20, r, 1e-30)
-        val logs = model.biparentalLogTransitions(r)
-        assertEquals(kotlin.math.ln(rate(model, AA, BB) * r), logs[AA * 4 + BB], 1e-6)
+        val recombinationFraction = SelfingTransitions.recombinationFraction(256.0, 1e-16, 1e6)
+        assertEquals(2.56e-20, recombinationFraction, 1e-30)
+        val logs = model.biparentalLogTransitions(recombinationFraction)
+        assertEquals(kotlin.math.ln(rate(model, AA, BB) * recombinationFraction), logs[AA * 4 + BB], 1e-6)
         val leaving = rate(model, AA, BB) + rate(model, AA, AB) + rate(model, AA, BA)
-        assertEquals(-leaving * r, logs[AA * 4 + AA], 1e-6 * leaving * r,
+        assertEquals(-leaving * recombinationFraction, logs[AA * 4 + AA], 1e-6 * leaving * recombinationFraction,
             "staying must be ln1p of the leaving total, not ln of a sum that rounds to 1")
         assertTrue(logs[AA * 4 + AA] < 0.0)
     }
@@ -125,23 +128,23 @@ class SelfingTransitionsTest {
 
     @Test
     fun aThirdFounderTakesAShareOfEachChange() {
-        val k = 3
-        val model = SelfingTransitions(4, k)
-        val bip = model.biparentalLogTransitions(0.01)
+        val nFounders = 3
+        val model = SelfingTransitions(4, nFounders)
+        val biparentalLogs = model.biparentalLogTransitions(0.01)
         val matrix = model.logMatrix(0.01)
-        fun state(a: Int, b: Int) = a * k + b
-        fun cell(from: Int, to: Int) = matrix[from * k * k + to]
+        fun state(first: Int, second: Int) = first * nFounders + second
+        fun cell(from: Int, to: Int) = matrix[from * nFounders * nFounders + to]
         val half = kotlin.math.ln(2.0)
-        assertEquals(bip[AA * 4 + BB] - half, cell(state(0, 0), state(1, 1)), 1e-12)
-        assertEquals(bip[AA * 4 + BB] - half, cell(state(0, 0), state(2, 2)), 1e-12)
-        assertEquals(bip[AA * 4 + AB] - half, cell(state(0, 0), state(0, 2)), 1e-12)
-        assertEquals(bip[AB * 4 + BB], cell(state(0, 1), state(1, 1)), 1e-12)
-        assertEquals(bip[AB * 4 + AA], cell(state(0, 1), state(0, 0)), 1e-12)
-        assertEquals(bip[AB * 4 + BA], cell(state(0, 1), state(1, 0)), 1e-12)
+        assertEquals(biparentalLogs[AA * 4 + BB] - half, cell(state(0, 0), state(1, 1)), 1e-12)
+        assertEquals(biparentalLogs[AA * 4 + BB] - half, cell(state(0, 0), state(2, 2)), 1e-12)
+        assertEquals(biparentalLogs[AA * 4 + AB] - half, cell(state(0, 0), state(0, 2)), 1e-12)
+        assertEquals(biparentalLogs[AB * 4 + BB], cell(state(0, 1), state(1, 1)), 1e-12)
+        assertEquals(biparentalLogs[AB * 4 + AA], cell(state(0, 1), state(0, 0)), 1e-12)
+        assertEquals(biparentalLogs[AB * 4 + BA], cell(state(0, 1), state(1, 0)), 1e-12)
         assertTrue(cell(state(0, 0), state(1, 2)) < -1e5, "a homozygote cannot gain two new founders")
         assertTrue(cell(state(0, 1), state(2, 1)) < -1e5, "a heterozygote stays within its own pair")
         assertTrue(cell(state(0, 1), state(2, 2)) < -1e5, "a heterozygote stays within its own pair")
-        assertEquals(bip[AA * 4 + AA], cell(state(2, 2), state(2, 2)), 1e-15)
+        assertEquals(biparentalLogs[AA * 4 + AA], cell(state(2, 2), state(2, 2)), 1e-15)
     }
 
     @Test
@@ -186,13 +189,13 @@ class SelfingTransitionsTest {
         val emissions = Array(positions) { DoubleArray(nParents * nParents) { random.nextDouble(-4.0, 0.0) } }
         val model = SelfingTransitions(4, nParents)
         val distances = IntArray(positions) { 10_000 }
-        val r = SelfingTransitions.recombinationFraction(10_000.0, 1e-2, 1e6)
+        val recombinationFraction = SelfingTransitions.recombinationFraction(10_000.0, 1e-2, 1e6)
         val hmm = ViterbiHMM(0.0, 0.999, 0.98)
         val byPosition = hmm.findDiploidStatePath(nParents, positions, { emissions[it] },
             transitionLogsByPosition = model.logMatricesByDistance(distances, 1e-2, 1e6),
             initialLogProbabilities = model.initialLogProbabilities())
         val fixed = hmm.viterbiOptimized(nParents * nParents, positions, model.initialLogProbabilities(),
-            model.logMatrix(r), { emissions[it] })
+            model.logMatrix(recombinationFraction), { emissions[it] })
         assertEquals(fixed.first.toList(), byPosition.first.toList())
         assertEquals(fixed.second, byPosition.second, 1e-9)
     }
@@ -208,43 +211,49 @@ class SelfingTransitionsTest {
     }
 
     /** The dense K-founder probability matrix, from the log matrix the Viterbi path uses. */
-    private fun denseMatrix(model: SelfingTransitions, r: Double) = model.logMatrix(r).map { exp(it) }.toDoubleArray()
+    private fun denseMatrix(model: SelfingTransitions, recombinationFraction: Double) =
+        model.logMatrix(recombinationFraction).map { exp(it) }.toDoubleArray()
 
     @Test
     fun theProbabilitySpaceStepMatchesTheLogMatrix() {
-        for (k in 1..3) for (n in listOf(1, 5)) for (r in listOf(1e-12, 1e-3, 0.2)) {
-            val model = SelfingTransitions(n, k)
-            val states = k * k
-            val matrix = denseMatrix(model, r)
-            val biparental = model.biparentalTransitions(r)
+        val recombinationFractions = listOf(1e-12, 1e-3, 0.2)
+        for (nFounders in 1..3) for (generations in listOf(1, 5)) for (recombinationFraction in recombinationFractions) {
+            val model = SelfingTransitions(generations, nFounders)
+            val states = nFounders * nFounders
+            val matrix = denseMatrix(model, recombinationFraction)
+            val biparental = model.biparentalTransitions(recombinationFraction)
             val vector = DoubleArray(states) { 0.1 + it * 0.37 }
             val forward = DoubleArray(states)
             val backward = DoubleArray(states)
             model.multiply(biparental, vector, forward, forward = true)
             model.multiply(biparental, vector, backward, forward = false)
-            for (j in 0 until states) {
-                val expectedForward = (0 until states).sumOf { i -> vector[i] * matrix[i * states + j] }
-                val expectedBackward = (0 until states).sumOf { i -> matrix[j * states + i] * vector[i] }
-                val tag = "K=$k N=$n r=$r state $j"
-                assertEquals(expectedForward, forward[j], 1e-12 * expectedForward + 1e-300, tag)
-                assertEquals(expectedBackward, backward[j], 1e-12 * expectedBackward + 1e-300, tag)
+            for (toState in 0 until states) {
+                val expectedForward =
+                    (0 until states).sumOf { fromState -> vector[fromState] * matrix[fromState * states + toState] }
+                val expectedBackward =
+                    (0 until states).sumOf { fromState -> matrix[toState * states + fromState] * vector[fromState] }
+                val tag = "K=$nFounders N=$generations r=$recombinationFraction state $toState"
+                assertEquals(expectedForward, forward[toState], 1e-12 * expectedForward + 1e-300, tag)
+                assertEquals(expectedBackward, backward[toState], 1e-12 * expectedBackward + 1e-300, tag)
             }
         }
     }
 
     @Test
     fun theProbabilityInitialDistributionIsStationaryAndMatchesTheLogs() {
-        for (k in 1..4) for (n in listOf(1, 3, 6)) {
-            val model = SelfingTransitions(n, k)
+        for (nFounders in 1..4) for (generations in listOf(1, 3, 6)) {
+            val model = SelfingTransitions(generations, nFounders)
             val initial = model.initialProbabilities()
-            assertEquals(1.0, initial.sum(), 1e-12, "K=$k N=$n")
-            if (k > 1) {
+            assertEquals(1.0, initial.sum(), 1e-12, "K=$nFounders N=$generations")
+            if (nFounders > 1) {
                 val logs = model.initialLogProbabilities()
-                for (s in initial.indices) assertEquals(exp(logs[s]), initial[s], 1e-15)
+                for (state in initial.indices) assertEquals(exp(logs[state]), initial[state], 1e-15)
             }
             val next = DoubleArray(initial.size)
             model.multiply(model.biparentalTransitions(0.05), initial, next, forward = true)
-            for (s in initial.indices) assertEquals(initial[s], next[s], 1e-12, "K=$k N=$n state $s")
+            for (state in initial.indices) {
+                assertEquals(initial[state], next[state], 1e-12, "K=$nFounders N=$generations state $state")
+            }
         }
     }
 
@@ -257,28 +266,35 @@ class SelfingTransitionsTest {
         val positions = distances.size
         val probSwitch = 0.3
         val referenceDistance = 1_000_000.0
-        val lnEmissions = Array(positions) { p -> DoubleArray(4) { s -> -((p * 7 + s * 3) % 5).toDouble() } }
+        val lnEmissions = Array(positions) { position ->
+            DoubleArray(4) { state -> -((position * 7 + state * 3) % 5).toDouble() }
+        }
         val initial = model.initialProbabilities()
         val step = SelfingTransitionStep(model, distances, probSwitch, referenceDistance)
         val result = PositionalForwardBackward(4, positions, initial, step, { lnEmissions[it] }).run()
 
-        val matrices = Array(positions) { p ->
-            if (p == 0) DoubleArray(0)
-            else denseMatrix(model, SelfingTransitions.recombinationFraction(distances[p].toDouble(), probSwitch, referenceDistance))
+        val matrices = Array(positions) { position ->
+            if (position == 0) DoubleArray(0)
+            else denseMatrix(model,
+                SelfingTransitions.recombinationFraction(distances[position].toDouble(), probSwitch, referenceDistance))
         }
         val marginal = Array(positions) { DoubleArray(4) }
         var total = 0.0
         val path = IntArray(positions)
         for (code in 0 until (1 shl (2 * positions))) {
-            for (p in 0 until positions) path[p] = (code shr (2 * p)) and 3
+            for (position in 0 until positions) path[position] = (code shr (2 * position)) and 3
             var weight = initial[path[0]] * exp(lnEmissions[0][path[0]])
-            for (p in 1 until positions) weight *= matrices[p][path[p - 1] * 4 + path[p]] * exp(lnEmissions[p][path[p]])
+            for (position in 1 until positions) {
+                weight *= matrices[position][path[position - 1] * 4 + path[position]] *
+                        exp(lnEmissions[position][path[position]])
+            }
             total += weight
-            for (p in 0 until positions) marginal[p][path[p]] += weight
+            for (position in 0 until positions) marginal[position][path[position]] += weight
         }
         assertEquals(kotlin.math.ln(total), result.logLikelihood, 1e-9)
-        for (p in 0 until positions) for (s in 0 until 4) {
-            assertEquals(marginal[p][s] / total, result.posteriorStateProbabilities[p][s], 1e-10, "position $p state $s")
+        for (position in 0 until positions) for (state in 0 until 4) {
+            assertEquals(marginal[position][state] / total, result.posteriorStateProbabilities[position][state], 1e-10,
+                "position $position state $state")
         }
     }
 }

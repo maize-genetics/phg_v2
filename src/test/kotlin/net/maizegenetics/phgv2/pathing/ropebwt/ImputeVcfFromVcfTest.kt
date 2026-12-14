@@ -286,6 +286,23 @@ class ImputeVcfFromVcfTest {
         assertEquals(listOf("chr1", "chr2"), contigNames(compressed), "and from a scan of the compressed file")
     }
 
+    @Test
+    fun anUnsortedDensePanelIsReportedRatherThanInterpolatedWrongly(@TempDir dir: File) {
+        // Each sample's marker cursor only moves forward, so a site out of order would sit between the
+        // wrong markers and get a PP above 1 without this check.
+        val lines = File(densePanelVcf).readLines()
+        val firstSite = lines.indexOfFirst { it.startsWith("chr1\t") }
+        val unsorted = File(dir, "unsorted.vcf")
+        unsorted.writeText((lines.take(firstSite) + lines[firstSite + 5] + lines.subList(firstSite, firstSite + 5) +
+                lines.drop(firstSite + 6)).joinToString("\n") + "\n")
+        val error = assertThrows(IllegalArgumentException::class.java) {
+            ImputeVcfFromVcf().test(
+                "--to-impute-vcf $sampleVcf --panel-vcf $panelVcf --high-density-panel-vcf ${unsorted.absolutePath} " +
+                        "--output-file ${File(dir, "imputed.vcf").absolutePath} --genotype-method posterior")
+        }
+        assertTrue(error.message!!.contains("not coordinate sorted"), error.message)
+    }
+
     // ------------------------------------------------------------------ validation
 
     @Test

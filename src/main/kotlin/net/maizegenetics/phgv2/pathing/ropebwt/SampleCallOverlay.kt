@@ -69,9 +69,9 @@ class SampleCallOverlay(sampleVcf: File, private val contigRank: Map<String, Int
         // The caller has no overlay to close if construction fails, so close the reader here.
         try {
             advance()
-        } catch (e: Throwable) {
+        } catch (failure: Throwable) {
             reader.close()
-            throw e
+            throw failure
         }
     }
 
@@ -130,8 +130,8 @@ class SampleCallOverlay(sampleVcf: File, private val contigRank: Map<String, Int
         return GenotypeBuilder(sampleName).alleles(observedAlleles).attribute(SOURCE_KEY, OBSERVED).make()
     }
 
-    private fun sameGenotype(a: List<Allele>, b: List<Allele>): Boolean =
-        a.map { it.baseString }.sorted() == b.map { it.baseString }.sorted()
+    private fun sameGenotype(alleles: List<Allele>, otherAlleles: List<Allele>): Boolean =
+        alleles.map { it.baseString }.sorted() == otherAlleles.map { it.baseString }.sorted()
 
     private fun VariantContext.hasAlleleBases(allele: Allele) =
         allele.isNoCall || alleles.any { it.baseString == allele.baseString }
@@ -205,10 +205,11 @@ data class SampleCallCounts(
 fun writeSampleCallSummary(counts: Map<String, SampleCallCounts>, file: File) {
     getBufferedWriter(file).use { out ->
         out.write("sample\tsample_calls\tagreed\toverwritten\tfilled\tunmatched_alleles\thalf_calls\tdiscordance\n")
-        for ((sample, c) in counts.toSortedMap()) {
-            val discordance = if (c.agreed + c.overwritten == 0L) "NA" else "%.6f".format(c.discordance)
-            out.write("$sample\t${c.sampleCalls}\t${c.agreed}\t${c.overwritten}\t${c.filled}\t" +
-                    "${c.unmatchedAlleles}\t${c.halfCalls}\t$discordance\n")
+        for ((sample, sampleCounts) in counts.toSortedMap()) {
+            val discordance = if (sampleCounts.agreed + sampleCounts.overwritten == 0L) "NA"
+                              else "%.6f".format(sampleCounts.discordance)
+            out.write("$sample\t${sampleCounts.sampleCalls}\t${sampleCounts.agreed}\t${sampleCounts.overwritten}\t" +
+                    "${sampleCounts.filled}\t${sampleCounts.unmatchedAlleles}\t${sampleCounts.halfCalls}\t$discordance\n")
         }
     }
 }

@@ -171,7 +171,7 @@ class DistanceScaledTransitionsTest {
         val longGapAtBoundary = intArrayOf(0, 10, 10, 10_000_000, 10, 10)
         val (noSwitchA, switchA) = transitionLogsByDistance(longGapAtBoundary, 1e-4, 1e6, nStates)
         val withGap = hmm.viterbiOptimizedForHaploid(nStates, positions, initial,
-            { p -> emissions[p] }, noSwitchA, switchA)
+            { position -> emissions[position] }, noSwitchA, switchA)
         assertEquals(listOf(0, 0, 0, 1, 1, 1), withGap.first.toList(),
             "a long gap at the boundary lets the path follow the emissions")
 
@@ -180,7 +180,7 @@ class DistanceScaledTransitionsTest {
         val allShort = IntArray(positions) { if (it == 0) 0 else 10 }
         val (noSwitchB, switchB) = transitionLogsByDistance(allShort, 1e-12, 1e6, nStates)
         val withoutGap = hmm.viterbiOptimizedForHaploid(nStates, positions, initial,
-            { p -> emissions[p] }, noSwitchB, switchB)
+            { position -> emissions[position] }, noSwitchB, switchB)
         assertTrue(withoutGap.first.toSet().size == 1,
             "with a severe per-base penalty the same evidence cannot move the path: " +
                     "${withoutGap.first.toList()}")
@@ -197,9 +197,9 @@ class DistanceScaledTransitionsTest {
         val emissions = Array(positions) { DoubleArray(nParents * nParents) { random.nextDouble(-4.0, 0.0) } }
         val initial = DoubleArray(nParents * nParents) { -1.0 }
 
-        val withNulls = hmm.viterbiOptimizedForDiploid(nParents, positions, initial, { p -> emissions[p] })
+        val withNulls = hmm.viterbiOptimizedForDiploid(nParents, positions, initial, { position -> emissions[position] })
         val explicitFixed = hmm.viterbiOptimizedForDiploid(
-            nParents, positions, initial, { p -> emissions[p] },
+            nParents, positions, initial, { position -> emissions[position] },
             DoubleArray(positions) { ln(0.9999) },
             DoubleArray(positions) { ln((1.0 - 0.9999) / (nParents - 1)) }
         )
@@ -216,12 +216,12 @@ class DistanceScaledTransitionsTest {
         val nParents = 2
         val emissions = Array(5) { DoubleArray(4) { -1.0 } }
         val error = assertThrows(IllegalArgumentException::class.java) {
-            hmm.findDiploidStatePath(nParents, 5, { p -> emissions[p] }, null,
+            hmm.findDiploidStatePath(nParents, 5, { position -> emissions[position] }, null,
                 DoubleArray(5) { -0.1 }, DoubleArray(5) { -5.0 })
         }
         assertTrue(error.message!!.contains("inbreeding coefficient of 0 or 1"), error.message)
         // and it still works without them
-        assertEquals(5, hmm.findDiploidStatePath(nParents, 5, { p -> emissions[p] }).first.size)
+        assertEquals(5, hmm.findDiploidStatePath(nParents, 5, { position -> emissions[position] }).first.size)
     }
 
     @Test
@@ -232,18 +232,18 @@ class DistanceScaledTransitionsTest {
         val emissions = Array(positions) { DoubleArray(nParents * nParents) { random.nextDouble(-4.0, 0.0) } }
         val distances = IntArray(positions) { if (it == 0) 0 else 1_000 * (it + 1) }
 
-        for (f in listOf(0.0, 1.0)) {
-            val hmm = ViterbiHMM(f, 0.9999, 0.98)
-            val alternatives = if (f == 1.0) nParents else nParents
+        for (inbreedingCoefficient in listOf(0.0, 1.0)) {
+            val hmm = ViterbiHMM(inbreedingCoefficient, 0.9999, 0.98)
+            val alternatives = if (inbreedingCoefficient == 1.0) nParents else nParents
             val (noSwitch, switch) = transitionLogsByDistance(distances, 1e-3, 1e6, alternatives)
-            val scaled = hmm.findDiploidStatePath(nParents, positions, { p -> emissions[p] }, null,
+            val scaled = hmm.findDiploidStatePath(nParents, positions, { position -> emissions[position] }, null,
                 noSwitch, switch)
-            val fixed = hmm.findDiploidStatePath(nParents, positions, { p -> emissions[p] })
-            assertEquals(positions, scaled.first.size, "F=$f")
-            assertTrue(scaled.second.isFinite(), "F=$f")
+            val fixed = hmm.findDiploidStatePath(nParents, positions, { position -> emissions[position] })
+            assertEquals(positions, scaled.first.size, "F=$inbreedingCoefficient")
+            assertTrue(scaled.second.isFinite(), "F=$inbreedingCoefficient")
             // The two need not agree -- that is the point -- but both must be valid state indices.
-            assertTrue(scaled.first.all { it in 0 until nParents * nParents }, "F=$f")
-            assertTrue(fixed.first.all { it in 0 until nParents * nParents }, "F=$f")
+            assertTrue(scaled.first.all { it in 0 until nParents * nParents }, "F=$inbreedingCoefficient")
+            assertTrue(fixed.first.all { it in 0 until nParents * nParents }, "F=$inbreedingCoefficient")
         }
     }
 }

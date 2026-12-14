@@ -40,28 +40,31 @@ class SwitchTransitionStep(
     }
 
     override fun apply(position: Int, vector: DoubleArray, out: DoubleArray, forward: Boolean) {
-        val s = stay[position]
-        val w = switch[position]
+        val stayProbability = stay[position]
+        val switchProbability = switch[position]
         if (!diploid) {
-            haploidStep(s, w, vector, 0, 1, out)
+            haploidStep(stayProbability, switchProbability, vector, 0, 1, out)
             return
         }
         // along the second founder: buffer[a, d] = sum over b of vector[a, b] t(b, d)
-        for (first in 0 until nParents) haploidStep(s, w, vector, first * nParents, 1, buffer)
+        for (first in 0 until nParents) {
+            haploidStep(stayProbability, switchProbability, vector, first * nParents, 1, buffer)
+        }
         // along the first founder: out[c, d] = sum over a of buffer[a, d] t(a, c)
-        for (second in 0 until nParents) haploidStep(s, w, buffer, second, nParents, out)
+        for (second in 0 until nParents) haploidStep(stayProbability, switchProbability, buffer, second, nParents, out)
     }
 
     /**
      * The haploid step over the nParents entries of [vector] starting at [offset] and spaced
      * [stride] apart, written to the same entries of [out].
      */
-    private fun haploidStep(s: Double, w: Double, vector: DoubleArray, offset: Int, stride: Int, out: DoubleArray) {
+    private fun haploidStep(stayProbability: Double, switchProbability: Double, vector: DoubleArray, offset: Int,
+                            stride: Int, out: DoubleArray) {
         var total = 0.0
-        for (i in 0 until nParents) total += vector[offset + i * stride]
-        for (i in 0 until nParents) {
-            val index = offset + i * stride
-            out[index] = s * vector[index] + w * (total - vector[index])
+        for (parent in 0 until nParents) total += vector[offset + parent * stride]
+        for (parent in 0 until nParents) {
+            val index = offset + parent * stride
+            out[index] = stayProbability * vector[index] + switchProbability * (total - vector[index])
         }
     }
 }

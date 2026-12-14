@@ -111,26 +111,27 @@ class SelfingTransitions(val generations: Int, val nParents: Int) {
     init {
         val lnAlternatives = if (nParents > 1) ln((nParents - 1).toDouble()) else 0.0
         for (from in 0 until nStates) {
-            val a = from / nParents
-            val b = from % nParents
+            val fromFirst = from / nParents
+            val fromSecond = from % nParents
             for (to in 0 until nStates) {
-                val c = to / nParents
-                val d = to % nParents
+                val toFirst = to / nParents
+                val toSecond = to % nParents
                 val cell = from * nStates + to
-                val firstChanged = c != a
-                val secondChanged = d != b
-                if (a == b) {
-                    if (firstChanged && secondChanged && c != d) {
+                val firstChanged = toFirst != fromFirst
+                val secondChanged = toSecond != fromSecond
+                if (fromFirst == fromSecond) {
+                    if (firstChanged && secondChanged && toFirst != toSecond) {
                         biparentalIndex[cell] = -1
                     } else {
-                        // Relabel a as A; any other founder is B.
+                        // Relabel the from-state's founder as A; any other founder is B.
                         val target = (if (firstChanged) 2 else 0) + (if (secondChanged) 1 else 0)
                         biparentalIndex[cell] = AA * 4 + target
                         lnShare[cell] = if (firstChanged || secondChanged) lnAlternatives else 0.0
                     }
-                } else if ((c == a || c == b) && (d == a || d == b)) {
-                    // Relabel a as A and b as B.
-                    val target = (if (c == a) 0 else 2) + (if (d == a) 0 else 1)
+                } else if ((toFirst == fromFirst || toFirst == fromSecond) &&
+                    (toSecond == fromFirst || toSecond == fromSecond)) {
+                    // Relabel the from-state's first founder as A and its second as B.
+                    val target = (if (toFirst == fromFirst) 0 else 2) + (if (toSecond == fromFirst) 0 else 1)
                     biparentalIndex[cell] = AB * 4 + target
                     lnShare[cell] = 0.0
                 } else {
@@ -199,7 +200,7 @@ class SelfingTransitions(val generations: Int, val nParents: Int) {
     }
 
     /**
-     * The biparental two-locus transition across recombination fraction [r], as 16 probabilities
+     * The biparental two-locus transition across [recombinationFraction] (`r` below), as 16 probabilities
      * flattened `from * 4 + to` over [AA], [AB], [BA] and [BB]: the probability of each genotype at
      * a locus given the genotype at a locus a distance `r` before it.
      *
@@ -208,8 +209,8 @@ class SelfingTransitions(val generations: Int, val nParents: Int) {
      * - A two-locus haplotype is the founders it carries at the two loci, indexed
      *   `(founder at locus 1) * 2 + (founder at locus 2)`: 0 = A-A, 1 = A-B, 2 = B-A, 3 = B-B.
      * - An individual is an ordered pair of haplotypes (haplotype 1, haplotype 2), indexed
-     *   `h1 * 4 + h2`, so there are 16 kinds. `individuals[i]` is the probability that the plant in
-     *   the current generation is of kind `i`. The pair is ordered because the HMM states are: AB
+     *   `firstHaplotype * 4 + secondHaplotype`, so there are 16 kinds. `individuals[kind]` is the probability that
+     *   the plant in the current generation is of that kind. The pair is ordered because the HMM states are: AB
      *   (haplotype 1 from A, haplotype 2 from B) is a different state from BA. In particular,
      *   note the difference between AA (a single locus genotype) and A-B (a two locus haplotype).
      *
@@ -228,8 +229,10 @@ class SelfingTransitions(val generations: Int, val nParents: Int) {
      * `r` is far below the double-precision step at 1, as a tuned `--prob-switch` makes it. Staying is
      * formed as one minus their sum.
      */
-    fun biparentalTransitions(r: Double): DoubleArray {
-        require(r in 0.0..0.5) { "recombination fraction must be between 0 and 0.5, not $r" }
+    fun biparentalTransitions(recombinationFraction: Double): DoubleArray {
+        require(recombinationFraction in 0.0..0.5) {
+            "recombination fraction must be between 0 and 0.5, not $recombinationFraction"
+        }
         fun atLocus1(haplotype: Int) = haplotype / 2
         fun atLocus2(haplotype: Int) = haplotype % 2
         fun haplotype(locus1: Int, locus2: Int) = locus1 * 2 + locus2
@@ -240,17 +243,20 @@ class SelfingTransitions(val generations: Int, val nParents: Int) {
         repeat(generations) {
             val next = DoubleArray(16)
             for (individual in 0 until 16) {
-                val p = individuals[individual]
-                if (p == 0.0) continue
-                val h1 = individual / 4
-                val h2 = individual % 4
+                val individualProbability = individuals[individual]
+                if (individualProbability == 0.0) continue
+                val firstHaplotype = individual / 4
+                val secondHaplotype = individual % 4
                 gametes.fill(0.0)
-                gametes[h1] += (1.0 - r) / 2.0
-                gametes[h2] += (1.0 - r) / 2.0
-                gametes[haplotype(atLocus1(h1), atLocus2(h2))] += r / 2.0
-                gametes[haplotype(atLocus1(h2), atLocus2(h1))] += r / 2.0
+                gametes[firstHaplotype] += (1.0 - recombinationFraction) / 2.0
+                gametes[secondHaplotype] += (1.0 - recombinationFraction) / 2.0
+                gametes[haplotype(atLocus1(firstHaplotype), atLocus2(secondHaplotype))] += recombinationFraction / 2.0
+                gametes[haplotype(atLocus1(secondHaplotype), atLocus2(firstHaplotype))] += recombinationFraction / 2.0
                 // the offspring takes one gamete as haplotype 1 and an independent one as haplotype 2
-                for (g1 in 0 until 4) for (g2 in 0 until 4) next[g1 * 4 + g2] += p * gametes[g1] * gametes[g2]
+                for (firstGamete in 0 until 4) for (secondGamete in 0 until 4) {
+                    next[firstGamete * 4 + secondGamete] +=
+                        individualProbability * gametes[firstGamete] * gametes[secondGamete]
+                }
             }
             individuals = next
         }
@@ -259,10 +265,10 @@ class SelfingTransitions(val generations: Int, val nParents: Int) {
         // genotype being (haplotype 1's founder) * 2 + (haplotype 2's founder), which is AA, AB, BA or BB.
         val joint = DoubleArray(16)
         for (individual in 0 until 16) {
-            val h1 = individual / 4
-            val h2 = individual % 4
-            val genotype1 = atLocus1(h1) * 2 + atLocus1(h2)
-            val genotype2 = atLocus2(h1) * 2 + atLocus2(h2)
+            val firstHaplotype = individual / 4
+            val secondHaplotype = individual % 4
+            val genotype1 = atLocus1(firstHaplotype) * 2 + atLocus1(secondHaplotype)
+            val genotype2 = atLocus2(firstHaplotype) * 2 + atLocus2(secondHaplotype)
             joint[genotype1 * 4 + genotype2] += individuals[individual]
         }
 
@@ -285,15 +291,15 @@ class SelfingTransitions(val generations: Int, val nParents: Int) {
      * ln of [biparentalTransitions], with staying taken as ln1p of minus the leaving total so it
      * keeps its precision when leaving is below the double-precision step at 1.
      */
-    fun biparentalLogTransitions(r: Double): DoubleArray {
-        val p = biparentalTransitions(r)
+    fun biparentalLogTransitions(recombinationFraction: Double): DoubleArray {
+        val transitions = biparentalTransitions(recombinationFraction)
         val logs = DoubleArray(16)
         for (from in 0 until 4) {
             var leaving = 0.0
             for (to in 0 until 4) {
                 if (to == from) continue
-                leaving += p[from * 4 + to]
-                logs[from * 4 + to] = if (p[from * 4 + to] > 0.0) ln(p[from * 4 + to]) else LN_ZERO
+                leaving += transitions[from * 4 + to]
+                logs[from * 4 + to] = if (transitions[from * 4 + to] > 0.0) ln(transitions[from * 4 + to]) else LN_ZERO
             }
             logs[from * 4 + from] = ln1p(-leaving)
         }
@@ -316,9 +322,9 @@ class SelfingTransitions(val generations: Int, val nParents: Int) {
         }
     }
 
-    /** The K-founder log transition matrix across recombination fraction [r]. */
-    fun logMatrix(r: Double): DoubleArray =
-        DoubleArray(nStates * nStates).also { fillLogMatrix(biparentalLogTransitions(r), it) }
+    /** The K-founder log transition matrix across [recombinationFraction]. */
+    fun logMatrix(recombinationFraction: Double): DoubleArray =
+        DoubleArray(nStates * nStates).also { fillLogMatrix(biparentalLogTransitions(recombinationFraction), it) }
 
     /**
      * Per-position K-founder log transition matrices for steps of [distances], as from

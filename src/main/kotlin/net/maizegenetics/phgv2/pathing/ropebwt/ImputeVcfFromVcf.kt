@@ -220,10 +220,11 @@ class ImputeVcfFromVcf : CliktCommand(help = "Impute a higher-density VCF for th
         if (keepSampleCalls) {
             val summary = sampleCallSummaryFile(File(outputFile))
             writeSampleCallSummary(counts, summary)
-            val total = counts.values.fold(SampleCallCounts()) { sum, c ->
+            val total = counts.values.fold(SampleCallCounts()) { sum, sampleCounts ->
                 sum.apply {
-                    sampleCalls += c.sampleCalls; agreed += c.agreed; overwritten += c.overwritten
-                    filled += c.filled; unmatchedAlleles += c.unmatchedAlleles; halfCalls += c.halfCalls
+                    sampleCalls += sampleCounts.sampleCalls; agreed += sampleCounts.agreed
+                    overwritten += sampleCounts.overwritten; filled += sampleCounts.filled
+                    unmatchedAlleles += sampleCounts.unmatchedAlleles; halfCalls += sampleCounts.halfCalls
                 }
             }
             myLogger.info("Kept ${total.sampleCalls} sample calls: ${total.agreed} agreed with the " +

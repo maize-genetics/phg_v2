@@ -3,6 +3,7 @@ package net.maizegenetics.phgv2.pathing.ropebwt
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
 import kotlin.math.exp
+import kotlin.math.ln
 import kotlin.random.Random
 
 class VcfPosteriorGenotypesTest {
@@ -26,42 +27,51 @@ class VcfPosteriorGenotypesTest {
     /** Posteriors from [posteriorForSample] match enumeration of every state path, for random emissions. */
     @Test
     fun posteriorMatchesEnumeration() {
-        val k = 3
-        val n = 4
-        val nStates = k * k
+        val nFounders = 3
+        val nMarkers = 4
+        val nStates = nFounders * nFounders
         val random = Random(7)
-        val ln = Array(n) { DoubleArray(nStates) { -3.0 * random.nextDouble() } }
-        val stay = DoubleArray(n) { 0.7 + 0.2 * random.nextDouble() }
-        val switch = DoubleArray(n) { (1.0 - stay[it]) / (k - 1) }
+        val lnEmissions = Array(nMarkers) { DoubleArray(nStates) { -3.0 * random.nextDouble() } }
+        val stay = DoubleArray(nMarkers) { 0.7 + 0.2 * random.nextDouble() }
+        val switch = DoubleArray(nMarkers) { marker -> (1.0 - stay[marker]) / (nFounders - 1) }
 
-        fun h(a: Int, c: Int, i: Int) = if (a == c) stay[i] else switch[i]
-        fun t(from: Int, to: Int, i: Int) = h(from / k, to / k, i) * h(from % k, to % k, i)
+        fun haplotypeTransition(fromFounder: Int, toFounder: Int, marker: Int) =
+            if (fromFounder == toFounder) stay[marker] else switch[marker]
+        fun stateTransition(fromState: Int, toState: Int, marker: Int) =
+            haplotypeTransition(fromState / nFounders, toState / nFounders, marker) *
+                    haplotypeTransition(fromState % nFounders, toState % nFounders, marker)
 
-        val expected = Array(n) { DoubleArray(nStates) }
+        val expected = Array(nMarkers) { DoubleArray(nStates) }
         var total = 0.0
-        val path = IntArray(n)
-        fun walk(i: Int, weight: Double) {
-            if (i == n) {
+        val path = IntArray(nMarkers)
+        fun walk(marker: Int, weight: Double) {
+            if (marker == nMarkers) {
                 total += weight
-                for (j in 0 until n) expected[j][path[j]] += weight
+                for (pathMarker in 0 until nMarkers) expected[pathMarker][path[pathMarker]] += weight
                 return
             }
-            for (s in 0 until nStates) {
-                path[i] = s
-                val w = if (i == 0) weight / nStates * exp(ln[0][s]) else weight * t(path[i - 1], s, i) * exp(ln[i][s])
-                walk(i + 1, w)
+            for (state in 0 until nStates) {
+                path[marker] = state
+                val nextWeight = if (marker == 0) weight / nStates * exp(lnEmissions[0][state])
+                                 else weight * stateTransition(path[marker - 1], state, marker) *
+                                         exp(lnEmissions[marker][state])
+                walk(marker + 1, nextWeight)
             }
         }
         walk(0, 1.0)
 
-        val result = posteriorForSample(k, IntArray(n) { it * 100 }, { ln[it].copyOf() },
-            DoubleArray(n) { kotlin.math.ln(stay[it]) }, DoubleArray(n) { kotlin.math.ln(switch[it]) })
-        for (i in 0 until n) {
+        val result = posteriorForSample(nFounders, IntArray(nMarkers) { marker -> marker * 100 },
+            { marker -> lnEmissions[marker].copyOf() },
+            DoubleArray(nMarkers) { marker -> ln(stay[marker]) },
+            DoubleArray(nMarkers) { marker -> ln(switch[marker]) })
+        for (marker in 0 until nMarkers) {
             val got = DoubleArray(nStates)
-            for (j in result.offsets[i] until result.offsets[i + 1]) got[result.states[j]] = result.probs[j].toDouble()
-            for (s in 0 until nStates) {
+            for (entry in result.offsets[marker] until result.offsets[marker + 1]) {
+                got[result.states[entry]] = result.probs[entry].toDouble()
+            }
+            for (state in 0 until nStates) {
                 // sparsify drops states below 1e-5 and renormalizes, so compare at float precision
-                assertEquals(expected[i][s] / total, got[s], 1e-4, "position $i state $s")
+                assertEquals(expected[marker][state] / total, got[state], 1e-4, "position $marker state $state")
             }
         }
     }
