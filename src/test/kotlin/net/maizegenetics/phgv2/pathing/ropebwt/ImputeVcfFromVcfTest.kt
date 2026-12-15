@@ -119,6 +119,64 @@ class ImputeVcfFromVcfTest {
     }
 
     @Test
+    fun bedDirIsRefusedWithPosteriorGenotypes(@TempDir dir: File) {
+        val out = File(dir, "imputed.vcf")
+        val result = run(out, "--genotype-method posterior --bed-dir ${File(dir, "beds").absolutePath}")
+        assertEquals(1, result.statusCode)
+        assertTrue(result.stderr.contains("--bed-dir is not supported"), result.stderr)
+        assertFalse(out.exists(), "nothing is written")
+    }
+
+    @Test
+    fun optionsThatConflictWithTheGenotypeMethodAreRefused(@TempDir dir: File) {
+        for ((options, message) in listOf(
+            "--genotype-method posterior --keep-sample-calls" to
+                    "--keep-sample-calls is not supported with --genotype-method posterior",
+            "--genotype-method posterior --path-type haploid" to
+                    "--genotype-method posterior supports --path-type diploid only",
+            "--genotype-method posterior --bed-dir ${File(dir, "beds").absolutePath}" to
+                    "--bed-dir is not supported with --genotype-method posterior",
+            "--write-genotype-probabilities" to
+                    "--write-genotype-probabilities requires --genotype-method posterior",
+            "--genotype-method viterbi --write-genotype-probabilities" to
+                    "--write-genotype-probabilities requires --genotype-method posterior"
+        )) {
+            val out = File(dir, "imputed.vcf")
+            val result = run(out, options)
+            assertEquals(1, result.statusCode, "$options should be refused")
+            assertTrue(result.stderr.contains(message), "$options: ${result.stderr}")
+            assertFalse(out.exists(), "$options: nothing is written")
+        }
+        assertFalse(File(dir, "beds").exists(), "no bed directory is made")
+    }
+
+    @Test
+    fun theSameOptionsAreAcceptedWithTheMethodTheyBelongTo(@TempDir dir: File) {
+        for (options in listOf(
+            "--genotype-method viterbi --keep-sample-calls --path-type haploid --bed-dir ${File(dir, "beds").absolutePath}",
+            "--genotype-method posterior --path-type diploid --write-genotype-probabilities"
+        )) {
+            val out = File(dir, "imputed.vcf")
+            val result = run(out, options)
+            assertEquals(0, result.statusCode, "$options: ${result.stderr}")
+            assertTrue(out.exists(), options)
+            out.delete()
+        }
+    }
+
+    @Test
+    fun aConflictingOptionIsReportedBeforeThePanelsAreRead(@TempDir dir: File) {
+        // The dense panel does not exist as a VCF at all; the option conflict is caught at parse time,
+        // before either panel is opened.
+        val notAVcf = File(dir, "notAVcf.vcf").apply { writeText("not a vcf\n") }
+        val result = ImputeVcfFromVcf().test(
+            "--to-impute-vcf $sampleVcf --panel-vcf $panelVcf --high-density-panel-vcf ${notAVcf.absolutePath} " +
+                    "--output-file ${File(dir, "imputed.vcf").absolutePath} --genotype-method posterior --keep-sample-calls")
+        assertEquals(1, result.statusCode)
+        assertTrue(result.stderr.contains("--keep-sample-calls is not supported"), result.stderr)
+    }
+
+    @Test
     fun theChainedCommandMatchesRunningTheTwoStepsSeparately(@TempDir dir: File) {
         // The chained form must be a shortcut, not a second implementation. Run the two commands by
         // hand through a BED on disk and compare against the in-memory chain.
@@ -175,6 +233,74 @@ class ImputeVcfFromVcfTest {
         }
         assertEquals(listOf("chr1:3000000", "chr2:1000000"), contigs(File(densePanelVcf)))
         assertEquals(contigs(File(densePanelVcf)), contigs(out), "the dense panel's contigs, in its order")
+    }
+
+    @Test
+    fun thePosteriorOutputDeclaresTheDensePanelsContigs(@TempDir dir: File) {
+        val viterbi = File(dir, "viterbi.vcf")
+        val posterior = File(dir, "posterior.vcf")
+        assertEquals(0, run(viterbi).statusCode)
+        assertEquals(0, run(posterior, "--genotype-method posterior").statusCode)
+        fun contigs(vcf: File) = VCFFileReader(vcf, false).use { reader ->
+            reader.fileHeader.contigLines.map { "${it.id}:${it.genericFields["length"]}" }
+        }
+        assertEquals(listOf("chr1:3000000", "chr2:1000000"), contigs(posterior))
+        assertEquals(contigs(viterbi), contigs(posterior))
+    }
+
+    /** [densePanelVcf] without its ##contig lines, as plain text. */
+    private fun densePanelWithoutContigLines(dir: File): File = File(dir, "denseNoContigs.vcf").also { file ->
+        file.writeText(File(densePanelVcf).readLines().filterNot { it.startsWith("##contig") }.joinToString("\n") + "\n")
+    }
+
+    @Test
+    fun aDensePanelWithoutContigLinesStillGivesAnOutputThatDeclaresItsContigs(@TempDir dir: File) {
+        // bcftools needs the contigs declared to write BCF or build an index; with no lengths to copy,
+        // the names alone are enough.
+        val dense = densePanelWithoutContigLines(dir)
+        for (method in listOf("viterbi", "posterior")) {
+            val out = File(dir, "$method.vcf")
+            val result = ImputeVcfFromVcf().test(
+                "--to-impute-vcf $sampleVcf --panel-vcf $panelVcf --high-density-panel-vcf ${dense.absolutePath} " +
+                        "--output-file ${out.absolutePath} --genotype-method $method")
+            assertEquals(0, result.statusCode, result.stderr)
+            val lines = VCFFileReader(out, false).use { it.fileHeader.contigLines }
+            assertEquals(listOf("chr1", "chr2"), lines.map { it.id }, method)
+            assertTrue(lines.all { it.genericFields["length"] == null }, "no length is made up")
+        }
+    }
+
+    @Test
+    fun contigNamesComeFromTheTabixIndexWhenThereIsOne(@TempDir dir: File) {
+        val plain = densePanelWithoutContigLines(dir)
+        val compressed = File(dir, "denseNoContigs.vcf.gz")
+        htsjdk.samtools.util.BlockCompressedOutputStream(compressed).use { it.write(plain.readBytes()) }
+        val index = htsjdk.tribble.index.IndexFactory.createIndex(compressed, htsjdk.variant.vcf.VCFCodec(),
+            htsjdk.tribble.index.IndexFactory.IndexType.TABIX) as htsjdk.tribble.index.tabix.TabixIndex
+        index.write(File(compressed.path + ".tbi"))
+        fun contigNames(vcf: File) =
+            VCFFileReader(vcf, false).use { outputContigLines(vcf, it.fileHeader) }.map { it.id }
+        assertEquals(listOf("chr1", "chr2"), contigNames(compressed))
+        assertEquals(listOf("chr1", "chr2"), contigNames(plain), "and from a scan without one")
+        File(compressed.path + ".tbi").delete()
+        assertEquals(listOf("chr1", "chr2"), contigNames(compressed), "and from a scan of the compressed file")
+    }
+
+    @Test
+    fun anUnsortedDensePanelIsReportedRatherThanInterpolatedWrongly(@TempDir dir: File) {
+        // Each sample's marker cursor only moves forward, so a site out of order would sit between the
+        // wrong markers and get a PP above 1 without this check.
+        val lines = File(densePanelVcf).readLines()
+        val firstSite = lines.indexOfFirst { it.startsWith("chr1\t") }
+        val unsorted = File(dir, "unsorted.vcf")
+        unsorted.writeText((lines.take(firstSite) + lines[firstSite + 5] + lines.subList(firstSite, firstSite + 5) +
+                lines.drop(firstSite + 6)).joinToString("\n") + "\n")
+        val error = assertThrows(IllegalArgumentException::class.java) {
+            ImputeVcfFromVcf().test(
+                "--to-impute-vcf $sampleVcf --panel-vcf $panelVcf --high-density-panel-vcf ${unsorted.absolutePath} " +
+                        "--output-file ${File(dir, "imputed.vcf").absolutePath} --genotype-method posterior")
+        }
+        assertTrue(error.message!!.contains("not coordinate sorted"), error.message)
     }
 
     // ------------------------------------------------------------------ validation

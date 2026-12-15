@@ -139,8 +139,8 @@ class VcfGenotypeEmissionProbability(
         val observed2 = sites.sampleAllele2(positionIndex, sampleIndex)
         // A missing genotype says nothing about any state, so every state stays at ln(1) = 0.
         if (observed1 == MISSING || observed2 == MISSING) return probabilities
-        val o1 = observed1.toInt()
-        val o2 = observed2.toInt()
+        val allele1 = observed1.toInt()
+        val allele2 = observed2.toInt()
 
         var missingFounders = 0
         for (founder in 0 until nFounders) {
@@ -152,7 +152,7 @@ class VcfGenotypeEmissionProbability(
         var lnBothMissing = 0.0
         var lnSameMissing = 0.0
         if (missingFounders > 0) {
-            val (both, same) = prepareMissing(o1, o2)
+            val (both, same) = prepareMissing(allele1, allele2)
             lnBothMissing = ln(probCorrect * both + (1.0 - probCorrect))
             lnSameMissing = ln(probCorrect * same + (1.0 - probCorrect))
         }
@@ -171,7 +171,7 @@ class VcfGenotypeEmissionProbability(
                     }
                     continue
                 }
-                probabilities[pointer++] = lnEmission[firstCount * secondCount][matches(first, second, o1, o2)]
+                probabilities[pointer++] = lnEmission[firstCount * secondCount][matches(first, second, allele1, allele2)]
             }
         }
         return probabilities
@@ -179,16 +179,16 @@ class VcfGenotypeEmissionProbability(
 
     /**
      * How many of the `|A| x |B|` gamete combinations of founders [first] and [second] give the observed
-     * genotype {[o1], [o2]}. Unordered, since the sample VCF is unphased: {alpha, beta} and
+     * genotype {[allele1], [allele2]}. Unordered, since the sample VCF is unphased: {alpha, beta} and
      * {beta, alpha} are the same observation.
      */
-    private fun matches(first: Int, second: Int, o1: Int, o2: Int): Int {
+    private fun matches(first: Int, second: Int, allele1: Int, allele2: Int): Int {
         var matches = 0
-        for (a in 0 until gameteCount[first]) {
-            val alpha = if (a == 0) gamete1[first] else gamete2[first]
-            for (b in 0 until gameteCount[second]) {
-                val beta = if (b == 0) gamete1[second] else gamete2[second]
-                if ((alpha == o1 && beta == o2) || (alpha == o2 && beta == o1)) matches++
+        for (firstGamete in 0 until gameteCount[first]) {
+            val alpha = if (firstGamete == 0) gamete1[first] else gamete2[first]
+            for (secondGamete in 0 until gameteCount[second]) {
+                val beta = if (secondGamete == 0) gamete1[second] else gamete2[second]
+                if ((alpha == allele1 && beta == allele2) || (alpha == allele2 && beta == allele1)) matches++
             }
         }
         return matches
@@ -199,7 +199,7 @@ class VcfGenotypeEmissionProbability(
      * and returns the probabilities before the `pc` mixing for two different missing founders and for
      * one missing founder paired with itself. See the class notes for the three forms.
      */
-    private fun prepareMissing(o1: Int, o2: Int): Pair<Double, Double> {
+    private fun prepareMissing(allele1: Int, allele2: Int): Pair<Double, Double> {
         var called = 0
         var sameSum = 0.0
         for (founder in 0 until nFounders) {
@@ -208,20 +208,20 @@ class VcfGenotypeEmissionProbability(
             called++
             frequency[gamete1[founder]] += 1.0 / count
             if (count == 2) frequency[gamete2[founder]] += 0.5
-            sameSum += matches(founder, founder, o1, o2).toDouble() / (count * count)
+            sameSum += matches(founder, founder, allele1, allele2).toDouble() / (count * count)
         }
-        val f1 = frequency[o1] / called
-        val f2 = frequency[o2] / called
+        val allele1Frequency = frequency[allele1] / called
+        val allele2Frequency = frequency[allele2] / called
 
         for (founder in 0 until nFounders) {
             val count = gameteCount[founder]
             if (count == 0) continue
             // the missing founder supplies whichever allele completes the genotype with beta
             var sum = 0.0
-            for (b in 0 until count) {
-                val beta = if (b == 0) gamete1[founder] else gamete2[founder]
-                if (beta == o1) sum += f2
-                if (beta == o2 && o1 != o2) sum += f1
+            for (gamete in 0 until count) {
+                val beta = if (gamete == 0) gamete1[founder] else gamete2[founder]
+                if (beta == allele1) sum += allele2Frequency
+                if (beta == allele2 && allele1 != allele2) sum += allele1Frequency
             }
             lnWithMissing[founder] = ln(probCorrect * sum / count + (1.0 - probCorrect))
         }
@@ -233,7 +233,8 @@ class VcfGenotypeEmissionProbability(
             frequency[gamete1[founder]] = 0.0
             if (count == 2) frequency[gamete2[founder]] = 0.0
         }
-        val both = if (o1 == o2) f1 * f1 else 2.0 * f1 * f2
+        val both = if (allele1 == allele2) allele1Frequency * allele1Frequency
+                   else 2.0 * allele1Frequency * allele2Frequency
         return both to sameSum / called
     }
 

@@ -13,6 +13,7 @@ import com.github.ajalt.clikt.parameters.types.int
 import htsjdk.variant.vcf.VCFFileReader
 import net.maizegenetics.phgv2.cli.logCommand
 import net.maizegenetics.phgv2.utils.Position
+import net.maizegenetics.phgv2.utils.getBufferedReader
 import net.maizegenetics.phgv2.utils.getBufferedWriter
 import org.apache.logging.log4j.LogManager
 import java.io.File
@@ -154,7 +155,7 @@ class ImputePathFromVcf : CliktCommand(help = "Impute founder paths for the samp
         if (value.isBlank()) return emptySet()
         val asFile = File(value)
         val contigs = if (asFile.exists()) {
-            asFile.readLines().map { it.trim() }.filter { it.isNotEmpty() }
+            getBufferedReader(asFile).useLines { lines -> lines.map { it.trim() }.filter { it.isNotEmpty() }.toList() }
         } else {
             value.split(",").map { it.trim() }.filter { it.isNotEmpty() }
         }
@@ -264,7 +265,7 @@ fun imputeFounderPaths(
             }
             contigPaths.forEachIndexed { sampleIndex, future ->
                 // a failure inside a worker is reported as itself, not wrapped
-                val sampleIntervals = try { future.get() } catch (e: ExecutionException) { throw e.cause ?: e }
+                val sampleIntervals = try { future.get() } catch (failure: ExecutionException) { throw failure.cause ?: failure }
                 intervals.getOrPut(sites.sampleNames[sampleIndex]) { mutableListOf() }.addAll(sampleIntervals)
             }
             logger.info("${sites.contig}: ${sites.nSites} sites, ${sites.nSamples} samples, " +

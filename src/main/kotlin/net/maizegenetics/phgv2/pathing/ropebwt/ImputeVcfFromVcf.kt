@@ -86,16 +86,28 @@ class ImputeVcfFromVcf : CliktCommand(help = "Impute a higher-density VCF for th
 
     val bedDir by option(help = "Optional directory for the intermediate founder paths, as " +
             "<sampleName>_imputed_path.bed. Nothing intermediate is written unless this is given; " +
-            "supply it to see which founders were chosen.")
+            "supply it to see which founders were chosen. Not available with --genotype-method posterior, " +
+            "which does not build founder paths.")
         .default("")
+        .validate {
+            require(it.isBlank() || genotypeMethod != "posterior") {
+                "--bed-dir is not supported with --genotype-method posterior, which does not build founder paths"
+            }
+        }
 
     val pathType by option(help = "The type of path to find. 'diploid' infers a pair of founders per " +
             "position, with an inbreeding coefficient of 0. 'haploid' infers a single founder, which is " +
             "the same diploid path with the inbreeding coefficient set to 1, so only homozygous pairs " +
             "are reachable. Diploid is the safe choice when unsure: it imputes inbred lines as well as " +
-            "haploid does, while haploid cannot represent a heterozygote. Default = diploid")
+            "haploid does, while haploid cannot represent a heterozygote. --genotype-method posterior " +
+            "supports diploid only. Default = diploid")
         .choice("haploid", "diploid")
         .default("diploid")
+        .validate {
+            require(it == "diploid" || genotypeMethod != "posterior") {
+                "--genotype-method posterior supports --path-type diploid only"
+            }
+        }
 
     val probCorrect by option(help = "The probability that a genotype call is correct. Default = 0.98")
         .double()
@@ -129,17 +141,53 @@ class ImputeVcfFromVcf : CliktCommand(help = "Impute a higher-density VCF for th
             "REF and alleles the panel record carries. Half calls such as 0/. are not used. Every " +
             "genotype is then marked FORMAT/SRC=O (the sample's call) or I (imputed), and a per-sample " +
             "summary of agreements and overwrites is written to <output name>_sample_calls.tsv. " +
-            "Default = false")
+            "Not available with --genotype-method posterior. Default = false")
         .flag()
+        .validate {
+            require(!it || genotypeMethod != "posterior") {
+                "--keep-sample-calls is not supported with --genotype-method posterior"
+            }
+        }
 
     val threads by option(help = "Number of samples to find paths for at the same time. Default = 1")
         .int()
         .default(1)
         .validate { require(it > 0) { "threads must be positive" } }
 
+    val genotypeMethod by option(help = "PROTOTYPE. How genotypes are composed: 'viterbi' copies the two " +
+            "founders of the single best path; 'posterior' writes the most probable genotype under the " +
+            "forward-backward posterior over founder pairs, interpolated between markers, with FORMAT/PP. " +
+            "Default = viterbi")
+        .choice("viterbi", "posterior")
+        .default("viterbi")
+
+    val writeGenotypeProbabilities by option(help = "PROTOTYPE. With --genotype-method posterior, also " +
+            "write FORMAT/GP (the probability of every genotype, 0 to 1, in VCF genotype order) and " +
+            "FORMAT/DS (the expected count of each ALT allele). These add one value per possible genotype " +
+            "and one per ALT allele to every genotype, so the output grows. Default = false")
+        .flag()
+        .validate {
+            require(!it || genotypeMethod == "posterior") {
+                "--write-genotype-probabilities requires --genotype-method posterior"
+            }
+        }
+
     override fun run() {
         logCommand(this)
         requireFoundersPresentInDensePanel()
+
+        // Options that conflict with --genotype-method are refused by their own validate blocks, at parse time.
+        if (genotypeMethod == "posterior") {
+            val parameters = VcfPathParameters(pathType = pathType, probCorrect = probCorrect,
+                probSwitch = probSwitch, probSwitchDistance = probSwitchDistance,
+                contigsToUse = ImputePathFromVcf().buildContigSet(contigsToUse),
+                extendToContigEnds = extendToContigEnds, threads = threads)
+            val (posteriors, founderNames) = imputeFounderPosteriors(File(toImputeVcf), File(panelVcf), parameters, myLogger)
+            if (posteriors.isEmpty()) throw UsageError("No posteriors could be computed: the two VCFs shared no sites.")
+            writePosteriorVcf(File(highDensityPanelVcf), posteriors, founderNames, File(outputFile),
+                extendToContigEnds, writeGenotypeProbabilities, myLogger)
+            return
+        }
 
         val pathFinder = ImputePathFromVcf()
         val parameters = VcfPathParameters(
@@ -172,10 +220,11 @@ class ImputeVcfFromVcf : CliktCommand(help = "Impute a higher-density VCF for th
         if (keepSampleCalls) {
             val summary = sampleCallSummaryFile(File(outputFile))
             writeSampleCallSummary(counts, summary)
-            val total = counts.values.fold(SampleCallCounts()) { sum, c ->
+            val total = counts.values.fold(SampleCallCounts()) { sum, sampleCounts ->
                 sum.apply {
-                    sampleCalls += c.sampleCalls; agreed += c.agreed; overwritten += c.overwritten
-                    filled += c.filled; unmatchedAlleles += c.unmatchedAlleles; halfCalls += c.halfCalls
+                    sampleCalls += sampleCounts.sampleCalls; agreed += sampleCounts.agreed
+                    overwritten += sampleCounts.overwritten; filled += sampleCounts.filled
+                    unmatchedAlleles += sampleCounts.unmatchedAlleles; halfCalls += sampleCounts.halfCalls
                 }
             }
             myLogger.info("Kept ${total.sampleCalls} sample calls: ${total.agreed} agreed with the " +

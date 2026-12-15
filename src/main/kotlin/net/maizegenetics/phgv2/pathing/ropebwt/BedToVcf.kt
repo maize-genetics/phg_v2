@@ -15,10 +15,14 @@ import htsjdk.variant.variantcontext.VariantContext
 import htsjdk.variant.variantcontext.VariantContextBuilder
 import htsjdk.variant.variantcontext.writer.Options
 import htsjdk.variant.variantcontext.writer.VariantContextWriterBuilder
+import htsjdk.tribble.index.tabix.TabixIndex
+import htsjdk.variant.vcf.VCFContigHeaderLine
 import htsjdk.variant.vcf.VCFFileReader
+import htsjdk.variant.vcf.VCFHeader
 import htsjdk.variant.vcf.VCFHeaderLine
 import net.maizegenetics.phgv2.cli.logCommand
 import net.maizegenetics.phgv2.utils.createGenericHeader
+import net.maizegenetics.phgv2.utils.getBufferedReader
 import org.apache.logging.log4j.LogManager
 import java.io.File
 
@@ -123,12 +127,13 @@ class BedToVcf : CliktCommand(help = "Compose imputed founder paths (BED) into a
     }
 
     /**
-     * Reads every BED file in [dir], grouped into one [FounderPath] per sample. Several files for
-     * one sample -- the per-contig form -- are merged into that sample's single path.
+     * Reads every BED file in [dir] (`.bed`, or gzipped as `.bed.gz`), grouped into one [FounderPath]
+     * per sample. Several files for one sample -- the per-contig form -- are merged into that sample's
+     * single path.
      */
     fun readPaths(dir: File): Map<String, FounderPath> {
         val paths = mutableMapOf<String, MutableMap<String, RangeMap<Int, Pair<String, String>>>>()
-        val bedFiles = dir.listFiles { file: File -> file.isFile && file.extension == "bed" }
+        val bedFiles = dir.listFiles { file: File -> file.isFile && (file.name.endsWith(".bed") || file.name.endsWith(".bed.gz")) }
             ?.sortedBy { it.name } ?: emptyList()
         for (bedFile in bedFiles) {
             val sample = sampleNameOf(bedFile)
@@ -153,7 +158,7 @@ class BedToVcf : CliktCommand(help = "Compose imputed founder paths (BED) into a
      * sample name with the suffix still attached.
      */
     fun sampleNameOf(bedFile: File): String {
-        val name = bedFile.nameWithoutExtension
+        val name = bedFile.name.removeSuffix(".gz").removeSuffix(".bed")
         if (name.endsWith("_imputed_path")) return name.removeSuffix("_imputed_path")
         val perContig = Regex("""^(.+)_chr[A-Za-z0-9._-]+_imputed$""").matchEntire(name)
         if (perContig != null) return perContig.groupValues[1]
@@ -166,21 +171,21 @@ class BedToVcf : CliktCommand(help = "Compose imputed founder paths (BED) into a
      * The file is 0-based half-open per the BED specification; the conversion to the 1-based
      * inclusive bounds a VCF position is compared against is `start + 1` and `end`. A four-column
      * file -- what a haploid path writes -- is read as homozygous, with the single parent used for
-     * both haplotypes.
+     * both haplotypes. A name ending in `.gz` is read as gzipped.
      */
     fun readPath(bedFile: File, record: (contig: String, start: Int, end: Int, parent1: String, parent2: String) -> Unit) {
-        bedFile.forEachLine { line ->
-            if (line.isBlank() || line.startsWith("chrom") || line.startsWith("#")) return@forEachLine
+        getBufferedReader(bedFile).useLines { lines -> lines.forEach { line ->
+            if (line.isBlank() || line.startsWith("chrom") || line.startsWith("#")) return@forEach
             val fields = line.split('\t')
-            if (fields.size < 4) return@forEachLine
+            if (fields.size < 4) return@forEach
             val start = fields[1].trim().toInt()
             val end = fields[2].trim().toInt()
             // A zero-length interval covers no bases and has no 1-based inclusive form.
-            if (end <= start) return@forEachLine
+            if (end <= start) return@forEach
             val parent1 = fields[3].trim()
             val parent2 = if (fields.size >= 5) fields[4].trim() else parent1
             record(fields[0], start + 1, end, parent1, parent2)
-        }
+        } }
     }
 
     /**
@@ -221,33 +226,28 @@ class BedToVcf : CliktCommand(help = "Compose imputed founder paths (BED) into a
      */
     fun writeVcf(panelVcf: File, paths: Map<String, FounderPath>, outputFile: File,
                  sampleVcf: File? = null): Map<String, SampleCallCounts> {
-        val overlay = sampleVcf?.let { vcf ->
-            SampleCallOverlay(vcf, VCFFileReader(panelVcf, false).use { panelContigOrder(it, panelVcf) })
-        }
-        // Closes the sample VCF's reader even when reading or writing throws, as it does for a sample
-        // VCF out of order.
-        try {
-            val sampleNames = sampleVcf?.let { vcf -> VCFFileReader(vcf, false).use { it.fileHeader.sampleNamesInOrder } }
-            val samples = (paths.keys + (sampleNames ?: emptyList())).sorted()
-            var sites = 0L
-            var genotypesWritten = 0L
-            val outputType = if (outputFile.name.endsWith("gz")) VariantContextWriterBuilder.OutputType.BLOCK_COMPRESSED_VCF
-                             else VariantContextWriterBuilder.OutputType.VCF
-            VariantContextWriterBuilder()
-                .unsetOption(Options.INDEX_ON_THE_FLY)
-                .setOutputFile(outputFile)
-                .setOutputFileType(outputType)
-                .setOption(Options.ALLOW_MISSING_FIELDS_IN_HEADER)
-                .build().use { writer ->
-                    // The panel's ##contig lines carry over, in the panel's order: without them bcftools
-                    // warns at every contig and cannot write the output as BCF. A panel that declares none
-                    // gives an output that declares none.
-                    val contigLines = VCFFileReader(panelVcf, false).use { it.fileHeader.contigLines }
-                    val extraLines = contigLines.toSet<VCFHeaderLine>() +
-                            (if (overlay == null) emptySet() else setOf(SampleCallOverlay.sourceHeaderLine))
-                    writer.writeHeader(createGenericHeader(samples, extraLines))
-                    VCFFileReader(panelVcf, false).use { reader ->
-                        for (variant in reader) {
+        // The panel is opened once: its header gives the output's contig lines (and, with a sample VCF,
+        // the contig order the overlay checks against), then the same reader supplies the records.
+        VCFFileReader(panelVcf, false).use { panel ->
+            val overlay = sampleVcf?.let { vcf -> SampleCallOverlay(vcf, panelContigOrder(panel, panelVcf)) }
+            // Closes the sample VCF's reader even when reading or writing throws, as it does for a sample
+            // VCF out of order.
+            try {
+                val samples = (paths.keys + (overlay?.sampleNames ?: emptyList())).sorted()
+                var sites = 0L
+                var genotypesWritten = 0L
+                val outputType = if (outputFile.name.endsWith("gz")) VariantContextWriterBuilder.OutputType.BLOCK_COMPRESSED_VCF
+                                 else VariantContextWriterBuilder.OutputType.VCF
+                VariantContextWriterBuilder()
+                    .unsetOption(Options.INDEX_ON_THE_FLY)
+                    .setOutputFile(outputFile)
+                    .setOutputFileType(outputType)
+                    .setOption(Options.ALLOW_MISSING_FIELDS_IN_HEADER)
+                    .build().use { writer ->
+                        val extraLines = outputContigLines(panelVcf, panel.fileHeader, myLogger).toSet<VCFHeaderLine>() +
+                                (if (overlay == null) emptySet() else setOf(SampleCallOverlay.sourceHeaderLine))
+                        writer.writeHeader(createGenericHeader(samples, extraLines))
+                        for (variant in panel) {
                             val genotypes = if (overlay == null) composeGenotypes(variant, paths, samples)
                                             else composeWithSampleCalls(variant, paths, samples, overlay)
                             sites++
@@ -255,12 +255,12 @@ class BedToVcf : CliktCommand(help = "Compose imputed founder paths (BED) into a
                             writer.add(VariantContextBuilder(variant).genotypes(genotypes).make())
                         }
                     }
-                }
-            myLogger.info("Wrote $outputFile: $sites sites, ${samples.size} samples, " +
-                    "$genotypesWritten genotypes called")
-            return overlay?.counts ?: emptyMap()
-        } finally {
-            overlay?.close()
+                myLogger.info("Wrote $outputFile: $sites sites, ${samples.size} samples, " +
+                        "$genotypesWritten genotypes called")
+                return overlay?.counts ?: emptyMap()
+            } finally {
+                overlay?.close()
+            }
         }
     }
 
@@ -328,4 +328,44 @@ class BedToVcf : CliktCommand(help = "Compose imputed founder paths (BED) into a
         }
         return alleles
     }
+}
+
+/**
+ * The `##contig` lines for an output composed from [panelVcf], whose header [panelHeader] the caller has
+ * already read with the reader it takes the records from. Without them bcftools warns at every contig and
+ * cannot write the output as BCF or index it. The panel's own lines carry over, in its order.
+ *
+ * A panel that declares none still gets one line per contig it holds, in the order they appear, with no
+ * length. The names come from its tabix index (`.tbi`) when it has one, and otherwise from one quick pass
+ * over its CHROM column -- the only case that reads the panel a second time, since the output header has to
+ * be written before the first record.
+ */
+internal fun outputContigLines(
+    panelVcf: File,
+    panelHeader: VCFHeader,
+    logger: org.apache.logging.log4j.Logger = LogManager.getLogger("net.maizegenetics.phgv2.pathing.ropebwt.BedToVcf")
+): List<VCFContigHeaderLine> {
+    val declared = panelHeader.contigLines
+    if (declared.isNotEmpty()) return declared
+
+    val tbi = File(panelVcf.path + ".tbi")
+    val names = if (tbi.exists()) {
+        logger.info("${panelVcf.name} has no ##contig header lines; taking the contig names for the output from ${tbi.name}")
+        TabixIndex(tbi).sequenceNames
+    } else {
+        logger.info("${panelVcf.name} has no ##contig header lines; reading its contig names for the output")
+        val seen = LinkedHashSet<String>()
+        getBufferedReader(panelVcf).useLines { lines ->
+            var last = ""
+            for (line in lines) {
+                if (line.startsWith("#")) continue
+                val tab = line.indexOf('\t')
+                if (tab <= 0) continue
+                val name = line.substring(0, tab)
+                if (name != last) { seen.add(name); last = name }
+            }
+        }
+        seen.toList()
+    }
+    return names.mapIndexed { index, name -> VCFContigHeaderLine(mapOf("ID" to name), index) }
 }

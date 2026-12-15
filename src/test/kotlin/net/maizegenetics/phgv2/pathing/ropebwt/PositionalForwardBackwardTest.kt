@@ -31,24 +31,26 @@ class PositionalForwardBackwardTest {
         val nStates = nParents * nParents
 
         for (position in 1..2) {
-            val t = denseMatrix(haploid, position, nParents)
+            val haploidMatrix = denseMatrix(haploid, position, nParents)
             for (from in 0 until nParents) {
-                assertEquals(1.0, t[from].sum(), 1e-12, "haploid row $from at position $position")
+                assertEquals(1.0, haploidMatrix[from].sum(), 1e-12, "haploid row $from at position $position")
             }
             val vector = DoubleArray(nStates) { 0.1 + it * 0.07 }
             val forwardOut = DoubleArray(nStates)
             val backwardOut = DoubleArray(nStates)
             diploid.apply(position, vector, forwardOut, forward = true)
             diploid.apply(position, vector, backwardOut, forward = false)
-            for (c in 0 until nParents) for (d in 0 until nParents) {
+            for (toFirst in 0 until nParents) for (toSecond in 0 until nParents) {
                 var forwardExpected = 0.0
                 var backwardExpected = 0.0
-                for (a in 0 until nParents) for (b in 0 until nParents) {
-                    forwardExpected += vector[a * nParents + b] * t[a][c] * t[b][d]
-                    backwardExpected += t[c][a] * t[d][b] * vector[a * nParents + b]
+                for (fromFirst in 0 until nParents) for (fromSecond in 0 until nParents) {
+                    forwardExpected += vector[fromFirst * nParents + fromSecond] *
+                            haploidMatrix[fromFirst][toFirst] * haploidMatrix[fromSecond][toSecond]
+                    backwardExpected += haploidMatrix[toFirst][fromFirst] * haploidMatrix[toSecond][fromSecond] *
+                            vector[fromFirst * nParents + fromSecond]
                 }
-                assertEquals(forwardExpected, forwardOut[c * nParents + d], 1e-12)
-                assertEquals(backwardExpected, backwardOut[c * nParents + d], 1e-12)
+                assertEquals(forwardExpected, forwardOut[toFirst * nParents + toSecond], 1e-12)
+                assertEquals(backwardExpected, backwardOut[toFirst * nParents + toSecond], 1e-12)
             }
         }
     }
@@ -98,5 +100,36 @@ class PositionalForwardBackwardTest {
             assertEquals(marginals[position][state] / total, result.posteriorStateProbabilities[position][state], 1e-12,
                 "posterior at position $position, state $state")
         }
+    }
+
+    @Test
+    fun testForEachPosteriorMatchesRun() {
+        // Three parents, diploid, over positions with varying transitions and emissions.
+        val nParents = 3
+        val nStates = nParents * nParents
+        val nPositions = 12
+        val lnNoSwitch = DoubleArray(nPositions) { ln(0.7 + 0.02 * it) }
+        val lnSwitch = DoubleArray(nPositions) { ln((0.3 - 0.02 * it) / (nParents - 1)) }
+        val lnEmissions = Array(nPositions) { position ->
+            DoubleArray(nStates) { state -> -50.0 - 2.0 * ((state * 7 + position * 3) % 5) }
+        }
+        val initial = DoubleArray(nStates) { 1.0 / nStates }
+        fun model() = PositionalForwardBackward(nStates, nPositions, initial,
+            SwitchTransitionStep(nParents, true, lnNoSwitch, lnSwitch)) { lnEmissions[it].copyOf() }
+
+        val expected = model().run()
+        val seen = BooleanArray(nPositions)
+        var previous = nPositions
+        val logLikelihood = model().forEachPosterior { position, posterior ->
+            assertEquals(previous - 1, position, "positions arrive from the last to the first")
+            previous = position
+            seen[position] = true
+            for (state in 0 until nStates) {
+                assertEquals(expected.posteriorStateProbabilities[position][state], posterior[state], 1e-12,
+                    "posterior at position $position, state $state")
+            }
+        }
+        assertEquals(expected.logLikelihood, logLikelihood, 1e-9)
+        assertEquals(nPositions, seen.count { it })
     }
 }
