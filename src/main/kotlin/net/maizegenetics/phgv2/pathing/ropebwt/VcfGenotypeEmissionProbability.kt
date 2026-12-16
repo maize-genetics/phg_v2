@@ -1,5 +1,6 @@
 package net.maizegenetics.phgv2.pathing.ropebwt
 
+import net.maizegenetics.phgv2.pathing.ropebwt.ContigSites.Companion.DELETED
 import net.maizegenetics.phgv2.pathing.ropebwt.ContigSites.Companion.MAX_ALLELES_PER_SITE
 import net.maizegenetics.phgv2.pathing.ropebwt.ContigSites.Companion.MISSING
 import kotlin.math.ln
@@ -52,6 +53,26 @@ import kotlin.math.ln
  * The `(1 - pc)` floor is not normalised over genotypes and does not need to be: it is the same for
  * every state at a position, so it cancels in every Viterbi comparison while keeping a mismatch
  * finite rather than negative infinity. [GameteSetEmissionProbability] uses the same device.
+ *
+ * ## Deletions
+ *
+ * A founder allele that deletes the site's base -- `<DEL>` or `*`, stored as [DELETED] -- is a gamete
+ * like any other, but one that yields no reads. A sample descending from it is called in one of two
+ * ways, depending on how its genotypes were made:
+ *
+ *  - as a **called deletion**, when the sample was called against the same assemblies as the panel:
+ *    (D, B) predicts {DEL, b}, matched literally
+ *  - as **hemizygous**, when it was called from reads: the deleted haplotype adds nothing and the other
+ *    is read twice, so (D, B) predicts {b, b}
+ *
+ * Both count as a match. The two readings never apply to the same gamete pair at once -- {DEL, b} and
+ * {b, b} differ -- so `matches/total` stays a probability. (D, D) predicts no reads at all, so only a
+ * called {DEL, DEL} matches it.
+ *
+ * Without this, a deletion is just another allele, and every hemizygous call counts as a mismatch
+ * against the state that is in fact true. Where a founder is deleted over a run of SNPs, as panels built
+ * from assemblies often are, that pulls the path onto the other haplotype for the length of the
+ * deletion: a false pair of crossovers.
  *
  * ## Absent data
  *
@@ -121,8 +142,8 @@ class VcfGenotypeEmissionProbability(
     private val gamete1 = IntArray(nFounders)
     private val gamete2 = IntArray(nFounders)
 
-    /** Allele frequency among the called founders at the site in hand, indexed by allele. */
-    private val frequency = DoubleArray(MAX_ALLELES_PER_SITE)
+    /** Allele frequency among the called founders at the site in hand, indexed by [slot]. */
+    private val frequency = DoubleArray(MAX_ALLELES_PER_SITE + 1)
 
     /** For a missing founder M: the log emission of (M, founder), and of (M, M). */
     private val lnWithMissing = DoubleArray(nFounders)
@@ -171,7 +192,59 @@ class VcfGenotypeEmissionProbability(
                     }
                     continue
                 }
-                probabilities[pointer++] = lnEmission[firstCount * secondCount][matches(first, second, allele1, allele2)]
+                probabilities[pointer++] =
+                    lnEmission[firstCount * secondCount][matches(first, second, allele1, allele2)]
+            }
+        }
+        return probabilities
+    }
+
+    /**
+     * [getDiploidEmissionProbabilityArray] restricted to the ordered pairs of [founders], indexed
+     * `i * founders.size + j` for the pair (founders[i], founders[j]). The values are exactly those of the
+     * full array; a missing founder is still averaged over every called founder at the site, not only
+     * over [founders]. Costs `O(nFounders + founders.size^2)` per site rather than `O(nFounders^2)`.
+     */
+    fun getEmissionProbabilityArrayFor(positionIndex: Int, founders: IntArray): DoubleArray {
+        val nPairFounders = founders.size
+        val probabilities = DoubleArray(nPairFounders * nPairFounders)
+
+        val observed1 = sites.sampleAllele1(positionIndex, sampleIndex)
+        val observed2 = sites.sampleAllele2(positionIndex, sampleIndex)
+        if (observed1 == MISSING || observed2 == MISSING) return probabilities
+        val allele1 = observed1.toInt()
+        val allele2 = observed2.toInt()
+
+        var missingFounders = 0
+        for (founder in 0 until nFounders) {
+            gameteCount[founder] = gametesOf(positionIndex, founder)
+            if (gameteCount[founder] == 0) missingFounders++
+        }
+        if (missingFounders == nFounders) return probabilities
+        var lnBothMissing = 0.0
+        var lnSameMissing = 0.0
+        if (missingFounders > 0) {
+            val (both, same) = prepareMissing(allele1, allele2)
+            lnBothMissing = ln(probCorrect * both + (1.0 - probCorrect))
+            lnSameMissing = ln(probCorrect * same + (1.0 - probCorrect))
+        }
+
+        var pointer = 0
+        for (first in founders) {
+            val firstCount = gameteCount[first]
+            for (second in founders) {
+                val secondCount = gameteCount[second]
+                if (firstCount == 0 || secondCount == 0) {
+                    probabilities[pointer++] = when {
+                        first == second -> lnSameMissing
+                        firstCount == 0 && secondCount == 0 -> lnBothMissing
+                        firstCount == 0 -> lnWithMissing[second]
+                        else -> lnWithMissing[first]
+                    }
+                    continue
+                }
+                probabilities[pointer++] =
+                    lnEmission[firstCount * secondCount][matches(first, second, allele1, allele2)]
             }
         }
         return probabilities
@@ -188,11 +261,20 @@ class VcfGenotypeEmissionProbability(
             val alpha = if (firstGamete == 0) gamete1[first] else gamete2[first]
             for (secondGamete in 0 until gameteCount[second]) {
                 val beta = if (secondGamete == 0) gamete1[second] else gamete2[second]
-                if ((alpha == allele1 && beta == allele2) || (alpha == allele2 && beta == allele1)) matches++
+                if (explains(alpha, beta, allele1, allele2)) matches++
             }
         }
         return matches
     }
+
+    /**
+     * Whether gametes [alpha] and [beta] can be observed as {[allele1], [allele2]}: literally, or as a
+     * hemizygote when exactly one of them is [DELETED]. See "Deletions" in the class notes.
+     */
+    private fun explains(alpha: Int, beta: Int, allele1: Int, allele2: Int): Boolean =
+        (alpha == allele1 && beta == allele2) || (alpha == allele2 && beta == allele1) ||
+                (allele1 == allele2 && allele1 != DEL &&
+                        ((alpha == DEL && beta == allele1) || (beta == DEL && alpha == allele1)))
 
     /**
      * Fills [frequency] from the called founders and [lnWithMissing] from it, for the site in hand,
@@ -206,12 +288,16 @@ class VcfGenotypeEmissionProbability(
             val count = gameteCount[founder]
             if (count == 0) continue
             called++
-            frequency[gamete1[founder]] += 1.0 / count
-            if (count == 2) frequency[gamete2[founder]] += 0.5
+            frequency[slot(gamete1[founder])] += 1.0 / count
+            if (count == 2) frequency[slot(gamete2[founder])] += 0.5
             sameSum += matches(founder, founder, allele1, allele2).toDouble() / (count * count)
         }
-        val allele1Frequency = frequency[allele1] / called
-        val allele2Frequency = frequency[allele2] / called
+        val allele1Frequency = frequency[slot(allele1)] / called
+        val allele2Frequency = frequency[slot(allele2)] / called
+        // A hemizygous reading of {g, g}: one gamete is g and the other deleted. Zero at a site with no
+        // deletion, which leaves the sums below exactly as they were.
+        val hemizygous = allele1 == allele2 && allele1 != DEL
+        val deletedFrequency = if (hemizygous) frequency[DELETED_SLOT] / called else 0.0
 
         for (founder in 0 until nFounders) {
             val count = gameteCount[founder]
@@ -222,6 +308,8 @@ class VcfGenotypeEmissionProbability(
                 val beta = if (gamete == 0) gamete1[founder] else gamete2[founder]
                 if (beta == allele1) sum += allele2Frequency
                 if (beta == allele2 && allele1 != allele2) sum += allele1Frequency
+                if (hemizygous && deletedFrequency > 0.0 && beta == allele1) sum += deletedFrequency
+                if (hemizygous && beta == DEL) sum += allele1Frequency
             }
             lnWithMissing[founder] = ln(probCorrect * sum / count + (1.0 - probCorrect))
         }
@@ -230,11 +318,12 @@ class VcfGenotypeEmissionProbability(
         for (founder in 0 until nFounders) {
             val count = gameteCount[founder]
             if (count == 0) continue
-            frequency[gamete1[founder]] = 0.0
-            if (count == 2) frequency[gamete2[founder]] = 0.0
+            frequency[slot(gamete1[founder])] = 0.0
+            if (count == 2) frequency[slot(gamete2[founder])] = 0.0
         }
-        val both = if (allele1 == allele2) allele1Frequency * allele1Frequency
+        var both = if (allele1 == allele2) allele1Frequency * allele1Frequency
                    else 2.0 * allele1Frequency * allele2Frequency
+        if (deletedFrequency > 0.0) both += 2.0 * allele1Frequency * deletedFrequency
         return both to sameSum / called
     }
 
@@ -257,5 +346,13 @@ class VcfGenotypeEmissionProbability(
         if (allele2 == MISSING || allele2 == allele1) return 1
         gamete2[founder] = allele2.toInt()
         return 2
+    }
+
+    /** Where [allele] is counted in [frequency]: its index, or the last slot for [DELETED]. */
+    private fun slot(allele: Int): Int = if (allele == DEL) DELETED_SLOT else allele
+
+    private companion object {
+        const val DEL = DELETED.toInt()
+        const val DELETED_SLOT = MAX_ALLELES_PER_SITE
     }
 }

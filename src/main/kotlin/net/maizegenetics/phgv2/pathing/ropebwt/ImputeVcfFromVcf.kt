@@ -172,8 +172,16 @@ class ImputeVcfFromVcf : CliktCommand(help = "Impute a higher-density VCF for th
             }
         }
 
+    val crossType by option(help = CROSS_TYPE_HELP).choice(*CrossType.NAMES.toTypedArray())
+        .validate {
+            require(genotypeMethod != "posterior") { "--cross-type is not supported with --genotype-method posterior" }
+        }
+
+    val selfingGenerations by option(help = SELFING_GENERATIONS_HELP).int()
+
     override fun run() {
         logCommand(this)
+        CrossType.validate(pathType, crossType, selfingGenerations)
         requireFoundersPresentInDensePanel()
 
         // Options that conflict with --genotype-method are refused by their own validate blocks, at parse time.
@@ -197,7 +205,9 @@ class ImputeVcfFromVcf : CliktCommand(help = "Impute a higher-density VCF for th
             probSwitchDistance = probSwitchDistance,
             contigsToUse = pathFinder.buildContigSet(contigsToUse),
             extendToContigEnds = extendToContigEnds,
-            threads = threads
+            threads = threads,
+            crossType = crossType,
+            selfingGenerations = selfingGenerations
         )
 
         val result = imputeFounderPaths(File(toImputeVcf), File(panelVcf), parameters, myLogger)
