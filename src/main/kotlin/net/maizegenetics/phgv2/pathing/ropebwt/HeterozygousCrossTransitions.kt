@@ -39,8 +39,6 @@ class HeterozygousCrossTransitions(val generations: Int) {
         const val N_LABELS = 4
         const val N_STATES = N_LABELS * N_LABELS
 
-        /** ln(0), floored like the other recursions so an impossible step is finite. */
-        private const val LN_ZERO = -1.0e6
 
         private fun haplotype(locus1: Int, locus2: Int) = locus1 * N_LABELS + locus2
         private fun atLocus1(haplotype: Int) = haplotype / N_LABELS
@@ -124,7 +122,7 @@ class HeterozygousCrossTransitions(val generations: Int) {
 
     /** ln of [initialProbabilities], with unreachable states floored. */
     fun initialLogProbabilities(): DoubleArray =
-        initialProbabilities().map { if (it > 0.0) ln(it) else LN_ZERO }.toDoubleArray()
+        initialProbabilities().map { if (it > 0.0) ln(it) else LN_IMPOSSIBLE }.toDoubleArray()
 
     /**
      * The two-locus transition across recombination fraction [r], flattened `from * 16 + to`: the
@@ -160,7 +158,7 @@ class HeterozygousCrossTransitions(val generations: Int) {
                 if (to == from) continue
                 val value = p[from * N_STATES + to]
                 leaving += value
-                logs[from * N_STATES + to] = if (value > 0.0) ln(value) else LN_ZERO
+                logs[from * N_STATES + to] = if (value > 0.0) ln(value) else LN_IMPOSSIBLE
             }
             logs[from * N_STATES + from] = ln1p(-leaving)
         }

@@ -6,6 +6,18 @@ import org.apache.logging.log4j.LogManager
 import kotlin.math.ln
 
 /**
+ * The log probability used for an impossible step or state: a large finite value rather than ln(0) = -Inf. It is
+ * e^-1e6, exactly 0 in double precision, and it stays finite so that log-sum-exp and forward-backward code never
+ * computes -Inf - (-Inf) = NaN for a row whose every entry is impossible.
+ *
+ * It is paid once per path, not per site, so data cannot realistically outweigh it. The impossible states of the
+ * cross models (for example (2a, 1a) in the F1 of a heterozygous cross) are each the haplotype swap of a reachable
+ * state, and the emissions (unphased VCF genotypes, ps4g gamete sets) score an ordered pair and its swap the same,
+ * so an impossible state never scores better than its reachable twin.
+ */
+internal const val LN_IMPOSSIBLE = -1.0e6
+
+/**
  * Runs the Viterbi algorithm to infer the most likely path (or pair of paths) of parent gametes
  * through the ordered bins of a single contig, given the reads mapped to each bin.
  *
@@ -190,7 +202,7 @@ class ViterbiHMM(val inbreedingCoefficient: Double, val sameGameteProbability: D
 
         // Uniform over every state. The inbreeding coefficient shapes the transitions, and letting it
         // shape the first position as well did more harm than good: weighting a homozygous state by
-        // F / nParents makes it *impossible* at F = 0, since ln(0) floors to -1e6 and no amount of
+        // F / nParents makes it *impossible* at F = 0, since ln(0) floors to LN_IMPOSSIBLE and no amount of
         // evidence recovers 1e6 nats. A fully inbred sample was therefore called heterozygous at the
         // first position of every contig and only corrected itself once a transition was available.
         //
@@ -395,8 +407,8 @@ class ViterbiHMM(val inbreedingCoefficient: Double, val sameGameteProbability: D
         }
     }
 
-    /** ln(p), floored so that p == 0.0 yields a large finite penalty rather than -Inf. */
-    private fun lnOrFloor(p: Double): Double = if (p <= 0.0) -1.0e6 else ln(p)
+    /** ln(p), floored so that p == 0.0 yields [LN_IMPOSSIBLE] rather than -Inf. */
+    private fun lnOrFloor(p: Double): Double = if (p <= 0.0) LN_IMPOSSIBLE else ln(p)
 
     /**
      * General Viterbi implementation that takes an explicit transition matrix. Used for the diploid

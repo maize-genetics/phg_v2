@@ -55,7 +55,7 @@ class VcfCrossPathsTest {
         }
 
     /** The unordered founder pair the path calls at [site]. */
-    private fun callAt(intervals: List<PathInterval<Pair<String, String>>>, site: Int): Set<String> {
+    private fun callAt(intervals: DiploidPath, site: Int): Set<String> {
         val p = position(site)
         val interval = intervals.first { p > it.start && p <= it.end }
         return setOf(interval.call.first, interval.call.second)

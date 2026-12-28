@@ -336,7 +336,7 @@ class ImputePathFromPs4g: CliktCommand(help = "Impute best haplotypes from a Ps4
     ) {
         val hmm = ViterbiHMM(inbreedingCoefficient, 1.0 - probSwitch, probCorrect, binSize,
             loadedPresenceTable, pavThreshold, pavDamping, outlierWeight = outlierWeight)
-        val intervals = loadedIntervalTable
+        val anchorIntervals = loadedIntervalTable
         val keyFileLines = readInputFiles.getReadFiles()
         require(keyFileLines.isNotEmpty()) { "Must provide either --path-keyfile or --read-files." }
 
@@ -356,20 +356,25 @@ class ImputePathFromPs4g: CliktCommand(help = "Impute best haplotypes from a Ps4
                 ?.let { Ps4gCrossModel(it, selfingGenerations!!) }
             val gameteIndexMap = ps4gReader.gameteIndexMap()
 
-            /** One contig's path, with its log probability; [pairing] only with a cross type. */
-            fun contigPath(contig: String, pairing: IntArray?): Pair<List<Pair<Position, Pair<String, String>>>, Double> {
+            /**
+             * One contig's path as reference-coordinate intervals, with its log probability; [pairing] only with a
+             * cross type. The per-bin path is converted as soon as the contig is done, so only the merged
+             * intervals are kept.
+             */
+            fun contigIntervals(contig: String, pairing: IntArray?): Pair<DiploidPath, Double> {
                 val readMapFromFile = ps4gReader.readMapForContig(contig)
                 check(readMapFromFile != null) { "read data for contig $contig was null for ${fileData.sampleName}" }
-                val readMapForContig = intervals?.completeReadMap(contig, readMapFromFile) ?: readMapFromFile
+                // With an interval table every interval of the contig is a position, including those without reads.
+                val readMapForContig = anchorIntervals?.completeReadMap(contig, readMapFromFile) ?: readMapFromFile
                 val startTime = System.nanoTime()
                 // Union mappability shares replace one half for the reads that separate a heterozygous
                 // state's founders; a haploid path has no such states.
-                val mappability = if (intervals != null && inbreedingCoefficient == 0.0 && intervals.hasMappability)
-                    intervals.mappabilityByPosition(contig, gameteIndexMap) else null
+                val mappability = if (anchorIntervals != null && inbreedingCoefficient == 0.0 && anchorIntervals.hasMappability)
+                    anchorIntervals.mappabilityByPosition(contig, gameteIndexMap) else null
                 val (path, lnProbability) = if (cross != null) {
                     // Midpoint distances can end in a half base pair; the cross transitions are tabulated by
                     // whole base pairs, so they are rounded.
-                    val distances = intervals?.midpointDistances(contig)?.let { midpoints ->
+                    val distances = anchorIntervals?.midpointDistances(contig)?.let { midpoints ->
                         IntArray(midpoints.size) { midpoints[it].roundToInt() }
                     } ?: binDistances(readMapForContig.keys)
                     hmm.findDiploidPathWithLogProbability(contig, gameteIndexMap, readMapForContig, parentSet,
@@ -377,8 +382,8 @@ class ImputePathFromPs4g: CliktCommand(help = "Impute best haplotypes from a Ps4
                             distances, probSwitch, probSwitchDistance),
                         initialLogProbabilities = cross.initialLogProbabilities(pairing),
                         mappabilityByPosition = mappability)
-                } else if (intervals != null) {
-                    val (lnNoSwitch, lnSwitch) = transitionLogsByDistance(intervals.midpointDistances(contig),
+                } else if (anchorIntervals != null) {
+                    val (lnNoSwitch, lnSwitch) = transitionLogsByDistance(anchorIntervals.midpointDistances(contig),
                         probSwitch, probSwitchDistance, parentSet.size)
                     hmm.findDiploidPathWithLogProbability(contig, gameteIndexMap, readMapForContig, parentSet,
                         lnNoSwitch, lnSwitch, mappabilityByPosition = mappability)
@@ -388,35 +393,41 @@ class ImputePathFromPs4g: CliktCommand(help = "Impute best haplotypes from a Ps4
                         readMapForContig, parentSet, lnNoSwitch, lnSwitch)
                 }
                 myLogger.info("elapsed time for $contig was ${(System.nanoTime() - startTime) / 1_000_000_000.0} sec")
-                return path.map { Pair(it.first, Pair(it.second, it.third)) } to lnProbability
-            }
-
-            // With a heterozygous cross, every pairing of the four parents is run over the whole genome,
-            // and the one with the most likely path is kept.
-            val paths: Map<String, List<Pair<Position, Pair<String, String>>>> = if (cross == null) {
-                contigs.associateWith { contigPath(it, null).first }
-            } else {
-                val byPairing = cross.pairings.map { pairing -> contigs.associateWith { contigPath(it, pairing) } }
-                val totals = byPairing.map { pairing -> pairing.values.sumOf { it.second } }
-                val best = totals.indices.maxBy { totals[it] }
-                val sortedNames = parentSet.sorted().map { gameteIndexMap[it] ?: "none" }
-                myLogger.info("${fileData.sampleName}: ${crossType} cross, parents " +
-                        "${cross.describe(cross.pairings[best], sortedNames)}" +
-                        (if (totals.size > 1) "; path ln probability by pairing " +
-                                totals.joinToString(", ") { "%.2f".format(it) } else ""))
-                byPairing[best].mapValues { it.value.first }
+                // An interval path has one call per interval and is written in the table's coordinates.
+                val intervals = anchorIntervals?.pathToRecords(contig, path.map { Pair(it.second, it.third) })
+                    ?: pathToIntervals(path.map { Pair(it.first, Pair(it.second, it.third)) }, binSize,
+                        mergeAdjacent = !expandBins)
+                return intervals to lnProbability
             }
 
             val outputFilepath = outputDir.resolve("${fileData.sampleName}_imputed_path.bed")
             getBufferedWriter(outputFilepath.toFile()).use { writer ->
                 writer.write(header)
-                for (contig in contigs) {
-                    val records = if (intervals != null)
-                        intervals.pathToRecords(contig, paths.getValue(contig).map { it.second })
-                    else pathToIntervals(paths.getValue(contig), binSize, mergeAdjacent = !expandBins)
-                    records.forEach { interval ->
-                        writer.write("${interval.contig}\t${interval.start}\t${interval.end}\t${formatCall(interval.call)}\n")
+                fun write(intervals: DiploidPath) = intervals.forEach { interval ->
+                    writer.write("${interval.contig}\t${interval.start}\t${interval.end}\t${formatCall(interval.call)}\n")
+                }
+                if (cross == null) {
+                    // Each contig is written as soon as its path is found.
+                    for (contig in contigs) write(contigIntervals(contig, null).first)
+                } else {
+                    // With a heterozygous cross, every pairing of the four parents is run over the whole genome,
+                    // and the one with the most likely path is kept.
+                    val pairingPaths = PairingPaths(cross.pairings.size)
+                    cross.pairings.forEachIndexed { pairingIndex, pairing ->
+                        for (contig in contigs) {
+                            val (intervals, lnProbability) = contigIntervals(contig, pairing)
+                            pairingPaths.lnProbability[pairingIndex] += lnProbability
+                            pairingPaths.intervals[pairingIndex].addAll(intervals)
+                        }
                     }
+                    val totals = pairingPaths.lnProbability
+                    val best = totals.indices.maxBy { totals[it] }
+                    val sortedNames = parentSet.sorted().map { gameteIndexMap[it] ?: "none" }
+                    myLogger.info("${fileData.sampleName}: ${crossType} cross, parents " +
+                            "${cross.describe(cross.pairings[best], sortedNames)}" +
+                            (if (totals.size > 1) "; path ln probability by pairing " +
+                                    totals.joinToString(", ") { "%.2f".format(it) } else ""))
+                    write(pairingPaths.intervals[best])
                 }
             }
         }

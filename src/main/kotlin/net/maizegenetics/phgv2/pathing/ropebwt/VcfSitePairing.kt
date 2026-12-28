@@ -9,6 +9,14 @@ import net.maizegenetics.phgv2.pathing.ropebwt.ContigSites.Companion.MAX_ALLELES
 import net.maizegenetics.phgv2.pathing.ropebwt.ContigSites.Companion.MISSING
 import java.io.File
 
+
+/**
+ * The key two alleles at a site are compared by: the bases, or the display string for a symbolic allele.
+ * htsjdk gives every symbolic allele the same empty base string, so comparing bases alone would make
+ * `<INS>` equal to `<CNV>` or `<DEL>`.
+ */
+internal fun alleleKey(allele: Allele): String = if (allele.isSymbolic) allele.displayString else allele.baseString
+
 /**
  * What the pairing saw, for the log. A path is only as good as the sites behind it, and these are the
  * numbers that say whether the two files actually correspond.
@@ -267,14 +275,10 @@ private class SiteAccumulator(
 
     /**
      * The code for one called [allele]: [DELETED] for an allele that deletes the site's base, otherwise
-     * its index at the site. Other symbolic alleles are keyed by their display string, since htsjdk gives
-     * every symbolic allele the same empty base string, which would make `<INS>` equal to `<CNV>`.
+     * its index at the site, keyed by [alleleKey].
      */
-    private fun code(record: VariantContext, allele: Allele): Byte = when {
-        isDeletion(allele) -> DELETED
-        allele.isSymbolic -> indexOf(record, allele.displayString)
-        else -> indexOf(record, allele.baseString)
-    }
+    private fun code(record: VariantContext, allele: Allele): Byte =
+        if (isDeletion(allele)) DELETED else indexOf(record, alleleKey(allele))
 
     /**
      * Writes [name]'s genotype into [into] at [slot] as two allele halves:

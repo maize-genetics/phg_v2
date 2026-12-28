@@ -203,7 +203,7 @@ data class VcfPathParameters(
 
 /** A founder path per sample, with what the site pairing saw while producing it. */
 data class VcfPathResult(
-    val paths: Map<String, List<PathInterval<Pair<String, String>>>>,
+    val paths: Map<String, DiploidPath>,
     val counts: PairingCounts
 )
 
@@ -232,7 +232,7 @@ fun imputeFounderPaths(
     val concurrentPaths = minOf(parameters.threads, nSamples).coerceAtLeast(1)
     val hmm = ViterbiHMM(parameters.coefficient, 1.0 - parameters.probSwitch, parameters.probCorrect,
         maxStoredBackPointers = defaultBackPointerBudget(concurrentPaths))
-    val intervals = mutableMapOf<String, MutableList<PathInterval<Pair<String, String>>>>()
+    val intervals = mutableMapOf<String, MutableList<DiploidPathInterval>>()
 
     // Contig lengths, where the panel declares them, needed only by --extend-to-contig-ends. They are
     // optional in the VCF specification and real panels omit them.
@@ -317,7 +317,7 @@ fun logPairingCounts(counts: PairingCounts, logger: org.apache.logging.log4j.Log
 
 /** One BED per sample, named as `impute-path-from-ps4g` names them, so that `bed-to-vcf` reads either. */
 fun writeFounderPathBeds(
-    paths: Map<String, List<PathInterval<Pair<String, String>>>>,
+    paths: Map<String, DiploidPath>,
     outputDir: File,
     haploid: Boolean,
     logger: org.apache.logging.log4j.Logger
@@ -365,11 +365,11 @@ fun writeFounderPathBeds(
  * @param firstPosition the first position the path was inferred at, 1-based as a VCF carries it.
  */
 fun applyContigBounds(
-    intervals: List<PathInterval<Pair<String, String>>>,
+    intervals: DiploidPath,
     firstPosition: Int,
     contigLength: Int?,
     extendToContigEnds: Boolean
-): List<PathInterval<Pair<String, String>>> {
+): DiploidPath {
     if (intervals.isEmpty()) return intervals
     val bounded = intervals.toMutableList()
 
