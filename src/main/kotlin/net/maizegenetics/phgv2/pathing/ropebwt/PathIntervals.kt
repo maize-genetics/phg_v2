@@ -11,6 +11,12 @@ import net.maizegenetics.phgv2.utils.Position
  */
 data class PathInterval<T>(val contig: String, val start: Int, val end: Int, val call: T)
 
+/** A stretch of a diploid path, called as an ordered (parent1, parent2) pair of founders. */
+typealias DiploidPathInterval = PathInterval<Pair<String, String>>
+
+/** A sample's diploid path: its intervals in position order. */
+typealias DiploidPath = List<DiploidPathInterval>
+
 /**
  * Converts an ordered, per-bin path into reference-coordinate intervals.
  *

@@ -175,6 +175,15 @@ fun selectVcfParents(
 }
 
 /**
+ * One sample's paths under each pairing of its founders (one pairing for an inbred cross), accumulated over the
+ * contigs: the path's intervals and its total log probability, indexed by pairing.
+ */
+private class PairingPaths(pairingCount: Int) {
+    val lnProbability = DoubleArray(pairingCount)
+    val intervals = List(pairingCount) { mutableListOf<DiploidPathInterval>() }
+}
+
+/**
  * The founder path of every sample in [toImputeVcf] under [VcfPathParameters.crossType]: each sample's
  * founders are chosen by [selectVcfParents], and the path runs over their ordered pairs with the cross
  * type's transitions and initial distribution.
@@ -212,9 +221,7 @@ fun imputeCrossPaths(
             .associate { it.genericFields["ID"]!! to it.genericFields["length"]!!.toInt() }
     }
 
-    // sample -> pairing -> (total log probability, intervals)
-    val scores = mutableMapOf<String, DoubleArray>()
-    val byPairing = mutableMapOf<String, List<MutableList<PathInterval<Pair<String, String>>>>>()
+    val bySample = mutableMapOf<String, PairingPaths>()
 
     val pool = Executors.newFixedThreadPool(concurrentPaths)
     val counts = try {
@@ -256,11 +263,10 @@ fun imputeCrossPaths(
             futures.forEachIndexed { sampleIndex, future ->
                 val results = try { future.get() } catch (e: ExecutionException) { throw e.cause ?: e }
                 val sample = sites.sampleNames[sampleIndex]
-                val total = scores.getOrPut(sample) { DoubleArray(pairings.size) }
-                val lists = byPairing.getOrPut(sample) { List(pairings.size) { mutableListOf() } }
-                results.forEachIndexed { p, (lnProbability, intervals) ->
-                    total[p] += lnProbability
-                    lists[p].addAll(intervals)
+                val sampleResults = bySample.getOrPut(sample) { PairingPaths(pairings.size) }
+                results.forEachIndexed { pairing, (lnProbability, intervals) ->
+                    sampleResults.lnProbability[pairing] += lnProbability
+                    sampleResults.intervals[pairing].addAll(intervals)
                 }
             }
             logger.info("${sites.contig}: ${sites.nSites} sites, ${sites.nSamples} samples, " +
@@ -270,8 +276,9 @@ fun imputeCrossPaths(
         pool.shutdownNow()
     }
 
-    val paths = mutableMapOf<String, List<PathInterval<Pair<String, String>>>>()
-    for ((sample, total) in scores) {
+    val paths = mutableMapOf<String, DiploidPath>()
+    for ((sample, sampleResults) in bySample) {
+        val total = sampleResults.lnProbability
         val best = total.indices.maxBy { total[it] }
         if (pairings.size > 1) {
             val founders = chosen.getValue(sample).map { panelFounders[it] }
@@ -280,7 +287,7 @@ fun imputeCrossPaths(
                     "(${founders[order[2]]}, ${founders[order[3]]}); path ln probability by pairing " +
                     total.joinToString(", ") { "%.2f".format(it) })
         }
-        paths[sample] = byPairing.getValue(sample)[best]
+        paths[sample] = sampleResults.intervals[best]
     }
     return VcfPathResult(paths, counts)
 }

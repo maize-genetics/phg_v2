@@ -501,7 +501,7 @@ class ImputePathFromVcfTest {
         val degenerate = listOf(PathInterval("chr1", 0, 100, ab), PathInterval("chr1", 100, 400, cd))
         assertEquals(listOf(cd), applyContigBounds(degenerate, 101, 4000, false).map { it.call })
 
-        assertEquals(emptyList<PathInterval<Pair<String, String>>>(),
+        assertEquals(emptyList<DiploidPathInterval>(),
             applyContigBounds(emptyList(), 101, 4000, true))
     }
 
