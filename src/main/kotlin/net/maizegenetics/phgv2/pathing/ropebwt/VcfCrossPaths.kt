@@ -175,15 +175,6 @@ fun selectVcfParents(
 }
 
 /**
- * One sample's paths under each pairing of its founders (one pairing for an inbred cross), accumulated over the
- * contigs: the path's intervals and its total log probability, indexed by pairing.
- */
-private class PairingPaths(pairingCount: Int) {
-    val lnProbability = DoubleArray(pairingCount)
-    val intervals = List(pairingCount) { mutableListOf<DiploidPathInterval>() }
-}
-
-/**
  * The founder path of every sample in [toImputeVcf] under [VcfPathParameters.crossType]: each sample's
  * founders are chosen by [selectVcfParents], and the path runs over their ordered pairs with the cross
  * type's transitions and initial distribution.

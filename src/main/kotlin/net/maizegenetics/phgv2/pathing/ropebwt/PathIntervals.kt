@@ -18,6 +18,16 @@ typealias DiploidPathInterval = PathInterval<Pair<String, String>>
 typealias DiploidPath = List<DiploidPathInterval>
 
 /**
+ * One sample's paths under each pairing of its founders (one pairing for an inbred cross), accumulated over the
+ * contigs: the path's intervals and its total log probability, indexed by pairing. The paths are kept as merged
+ * intervals rather than per-site calls, so trying every pairing over the whole genome costs little memory.
+ */
+internal class PairingPaths(pairingCount: Int) {
+    val lnProbability = DoubleArray(pairingCount)
+    val intervals = List(pairingCount) { mutableListOf<DiploidPathInterval>() }
+}
+
+/**
  * Converts an ordered, per-bin path into reference-coordinate intervals.
  *
  * The cut between bin i and bin i+1 is placed at the midpoint of the two bins,
