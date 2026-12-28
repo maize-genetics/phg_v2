@@ -2,7 +2,9 @@ package net.maizegenetics.phgv2.pathing.ropebwt
 
 import net.maizegenetics.phgv2.pathing.ropebwt.Ps4gFileReader.Ps4gGameteSet
 import org.apache.logging.log4j.LogManager
+import kotlin.math.exp
 import kotlin.math.ln
+import kotlin.math.ln1p
 
 /**
  * Emission probabilities for the diploid HMM that classify each read's site as identical-by-state
@@ -72,6 +74,30 @@ import kotlin.math.ln
  * each position. A haplotype graph knows this exactly -- a founder with no haplotype in a reference
  * range -- so [pavThreshold] does not apply; [pavDamping] does. Supply one or the other, not both.
  *
+ * ## Mappability shares
+ *
+ * The one half in the one-sided cell assumes each founder of (A, B) contributes half of the reads
+ * that separate them. With [mappabilityByPosition], founder A's share at a position is instead
+ * `w_A = m_A / (m_A + m_B)`, where m is the founder's mappable length there (the union mappable
+ * length U of an [IntervalTable], with its pseudo-count):
+ *
+ * | state (A, B) | G contains | probability |
+ * |---|---|---|
+ * | | both A and B | pc |
+ * | | A, not B | w_A * pc |
+ * | | B, not A | w_B * pc |
+ * | | neither | pe |
+ *
+ * Homozygous states are unchanged. A founder with no mappable sequence gets a share near zero, so
+ * shares also do what the presence/absence correction does; the two are not combined.
+ *
+ * ## Outlier weight
+ *
+ * With [outlierWeight] δ > 0, each state's emission is mixed with the mean over the states being
+ * scored: `E' = (1 - δ) E + δ mean(E)`, computed in log space. The homozygous array (a haploid path)
+ * averages over the founders, the diploid array over all ordered pairs. This caps how far a single
+ * position can push the path, which otherwise grows without limit with the number of reads. The
+ * mixture leaves a position with no reads flat.
  */
 class GameteSetEmissionProbability(
     val readMap: Map<Int, MutableList<Ps4gGameteSet>>,
@@ -83,7 +109,9 @@ class GameteSetEmissionProbability(
     val binSize: Int = 256,
     val pavThreshold: Double = 0.02,
     val pavDamping: Double = 1.0,
-    val founderAbsence: FounderAbsence? = null
+    val founderAbsence: FounderAbsence? = null,
+    val mappabilityByPosition: Map<Int, DoubleArray>? = null,
+    val outlierWeight: Double = 0.0
 ) {
     val parentList = parentSet.sorted()
     val nParents = parentList.size
@@ -98,6 +126,18 @@ class GameteSetEmissionProbability(
     private val lnCorrect = ln(probCorrect)
     private val lnHalfCorrect = ln(0.5 * probCorrect)
     private val lnIncorrect = ln(1.0 - probCorrect)
+
+    private val lnKeep = ln1p(-outlierWeight)
+    private val lnOutlier = ln(outlierWeight)
+
+    /**
+     * ln(share x pc) for the one-sided cell, indexed `present * nParents + missing`: the founder in G
+     * first, the one not in G second. ln(0.5 pc) everywhere without mappability shares.
+     */
+    private val lnOneSided = DoubleArray(nParents * nParents) { lnHalfCorrect }
+
+    /** Parent-local mappability at the current position, refilled by [setShares]. */
+    private val localMappable = DoubleArray(nParents)
 
     /** ln(0.5^(1-damping) * pc): the divergent-site value where a founder is flagged absent. */
     private val lnDampedCorrect =
@@ -128,6 +168,41 @@ class GameteSetEmissionProbability(
             "Presence table unusable on $contig; running without the presence/absence correction"
         )
         correctAbsence = useTable || founderAbsence != null
+        require(outlierWeight in 0.0..<1.0) { "outlier weight must be at least 0 and below 1" }
+        require(mappabilityByPosition == null || !correctAbsence) {
+            "Mappability shares replace the presence/absence correction; supply one or the other"
+        }
+    }
+
+    /** Fills [lnOneSided] from the founders' mappability at [position]. */
+    private fun setShares(position: Int) {
+        val mappable = mappabilityByPosition!![position]
+        require(mappable != null) { "No mappability for position $position" }
+        for (local in 0 until nParents) localMappable[local] = mappable[parentList[local]]
+        for (present in 0 until nParents) for (missing in 0 until nParents) {
+            lnOneSided[present * nParents + missing] =
+                ln(localMappable[present] / (localMappable[present] + localMappable[missing])) + lnCorrect
+        }
+    }
+
+    /**
+     * Mixes each emission with the mean over all of them, `E' = (1 - δ) E + δ mean(E)`, in log space.
+     */
+    private fun applyOutlierWeight(logProbabilities: DoubleArray) {
+        if (outlierWeight == 0.0) return
+        var maximum = Double.NEGATIVE_INFINITY
+        for (value in logProbabilities) if (value > maximum) maximum = value
+        var total = 0.0
+        for (value in logProbabilities) total += exp(value - maximum)
+        val lnBackground = lnOutlier + maximum + ln(total) - ln(logProbabilities.size.toDouble())
+        for (index in logProbabilities.indices) {
+            logProbabilities[index] = logAddExp(lnKeep + logProbabilities[index], lnBackground)
+        }
+    }
+
+    private fun logAddExp(first: Double, second: Double): Double {
+        val larger = maxOf(first, second)
+        return larger + ln1p(exp(minOf(first, second) - larger))
     }
 
     private fun setWindow(binPosition: Int) {
@@ -177,6 +252,7 @@ class GameteSetEmissionProbability(
             }
             for (a in 0 until size) inGameteSet[localBuffer[a]] = false
         }
+        applyOutlierWeight(probabilities)
         return probabilities
     }
 
@@ -188,6 +264,7 @@ class GameteSetEmissionProbability(
         val position = positionList[positionIndex]
         if (useTable) setWindow(position)
         else founderAbsence?.markAbsent(position, absent)
+        if (mappabilityByPosition != null) setShares(position)
         val gameteSets = readMap[position]!!
         val probabilities = DoubleArray(nParents * nParents)
 
@@ -213,7 +290,8 @@ class GameteSetEmissionProbability(
                     val base = when {
                         i == j -> if (hasFirst) lnCorrect else lnIncorrect
                         hasFirst && hasSecond -> lnCorrect          // A = B at this site
-                        hasFirst || hasSecond -> lnHalfCorrect      // A != B at this site
+                        hasFirst -> lnOneSided[i * nParents + j]    // A != B at this site, read from A
+                        hasSecond -> lnOneSided[j * nParents + i]   // A != B at this site, read from B
                         else -> lnIncorrect
                     }
                     val corrected = if (correctAbsence && i != j && (hasFirst != hasSecond) &&
@@ -224,6 +302,7 @@ class GameteSetEmissionProbability(
             }
             for (a in 0 until size) inGameteSet[localBuffer[a]] = false
         }
+        applyOutlierWeight(probabilities)
         return probabilities
     }
 

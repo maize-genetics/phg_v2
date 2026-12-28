@@ -143,6 +143,24 @@ class ImputePathFromPs4g: CliktCommand(help = "Impute best haplotypes from a Ps4
         .double()
         .default(1.0)
 
+    val intervalTable by option(help = "Interval table for an interval PS4G, whose position column holds the " +
+            "start of an anchor interval instead of a binned position (union read sets: reads with at most one " +
+            "hit in every founder, counted in every interval where a founder that hits them places them). " +
+            "Tab-delimited with a header: contig, start, end, then optionally one column per founder with its " +
+            "union mappable length U in the interval. The path runs over every interval of the table, steps are " +
+            "charged by the distance between interval midpoints, and output records use interval coordinates. " +
+            "With founder columns, a diploid path uses the founders' shares U_a / (U_a + U_b) for reads that " +
+            "separate a heterozygous state's founders, in place of one half; this replaces --presence-file. " +
+            "Default: none (the PS4G is binned).")
+        .default("")
+
+    val outlierWeight by option(help = "Outlier weight: each position's emissions are mixed with their mean " +
+            "over the states, (1 - w) E + w mean(E), which caps how much one position can push the path. " +
+            "0.03 was best for interval PS4Gs in simulation. Default = 0 (off).")
+        .double()
+        .default(0.0)
+        .validate { require(it >= 0.0 && it < 1.0) { "outlier-weight must be at least 0 and below 1" } }
+
     val binSize by option(help = "The bin size used to create the ps4g file. Default = 256.")
         .int()
         .default(256)
@@ -159,6 +177,8 @@ class ImputePathFromPs4g: CliktCommand(help = "Impute best haplotypes from a Ps4
     val myLogger = LogManager.getLogger(ImputePathFromPs4g::class.java)
 
     private var loadedPresenceTable: PresenceTable? = null
+
+    private var loadedIntervalTable: IntervalTable? = null
 
     /**
      * Entry point for the command. Creates the output directory and dispatches to either
@@ -180,6 +200,16 @@ class ImputePathFromPs4g: CliktCommand(help = "Impute best haplotypes from a Ps4
         //Get or create the output directory
         val pathToOutputDir = Paths.get(outputDir)
         pathToOutputDir.createDirectories()
+
+        if (intervalTable.isNotBlank()) {
+            require(File(intervalTable).exists()) { "--interval-table $intervalTable does not exist." }
+            if (crossType != null) throw UsageError("--cross-type is not yet supported with --interval-table.")
+            if (expandBins) throw UsageError("--expand-bins does not apply with --interval-table.")
+            loadedIntervalTable = IntervalTable(File(intervalTable))
+            // The presence table is looked up by bin; union mappability shares do its job for intervals.
+            if (presenceFile.isNotBlank()) throw UsageError("--presence-file does not apply with " +
+                    "--interval-table; founder columns in the interval table give mappability shares instead.")
+        }
 
         if (presenceFile.isNotBlank()) {
             require(File(presenceFile).exists()) { "--presence-file $presenceFile does not exist." }
@@ -305,7 +335,8 @@ class ImputePathFromPs4g: CliktCommand(help = "Impute best haplotypes from a Ps4
         inbreedingCoefficient: Double
     ) {
         val hmm = ViterbiHMM(inbreedingCoefficient, 1.0 - probSwitch, probCorrect, binSize,
-            loadedPresenceTable, pavThreshold, pavDamping)
+            loadedPresenceTable, pavThreshold, pavDamping, outlierWeight = outlierWeight)
+        val intervals = loadedIntervalTable
         val keyFileLines = readInputFiles.getReadFiles()
         require(keyFileLines.isNotEmpty()) { "Must provide either --path-keyfile or --read-files." }
 
@@ -327,10 +358,18 @@ class ImputePathFromPs4g: CliktCommand(help = "Impute best haplotypes from a Ps4
 
             /** One contig's path, with its log probability; [pairing] only with a cross type. */
             fun contigPath(contig: String, pairing: IntArray?): Pair<List<Pair<Position, Pair<String, String>>>, Double> {
-                val readMapForContig = ps4gReader.readMapForContig(contig)
-                check(readMapForContig != null) { "read data for contig $contig was null for ${fileData.sampleName}" }
+                val readMapFromFile = ps4gReader.readMapForContig(contig)
+                check(readMapFromFile != null) { "read data for contig $contig was null for ${fileData.sampleName}" }
+                val readMapForContig = intervals?.completeReadMap(contig, readMapFromFile) ?: readMapFromFile
                 val startTime = System.nanoTime()
-                val (path, lnProbability) = if (cross != null) {
+                val (path, lnProbability) = if (intervals != null) {
+                    val (lnNoSwitch, lnSwitch) = transitionLogsByDistance(intervals.midpointDistances(contig),
+                        probSwitch, probSwitchDistance, parentSet.size)
+                    val mappability = if (inbreedingCoefficient == 0.0 && intervals.hasMappability)
+                        intervals.mappabilityByPosition(contig, gameteIndexMap) else null
+                    hmm.findDiploidPathWithLogProbability(contig, gameteIndexMap, readMapForContig, parentSet,
+                        lnNoSwitch, lnSwitch, mappabilityByPosition = mappability)
+                } else if (cross != null) {
                     hmm.findDiploidPathWithLogProbability(contig, gameteIndexMap, readMapForContig, parentSet,
                         transitionLogsByPosition = cross.logMatricesByDistance(pairing!!,
                             binDistances(readMapForContig.keys), probSwitch, probSwitchDistance),
@@ -364,7 +403,10 @@ class ImputePathFromPs4g: CliktCommand(help = "Impute best haplotypes from a Ps4
             getBufferedWriter(outputFilepath.toFile()).use { writer ->
                 writer.write(header)
                 for (contig in contigs) {
-                    pathToIntervals(paths.getValue(contig), binSize, mergeAdjacent = !expandBins).forEach { interval ->
+                    val records = if (intervals != null)
+                        intervals.pathToRecords(contig, paths.getValue(contig).map { it.second })
+                    else pathToIntervals(paths.getValue(contig), binSize, mergeAdjacent = !expandBins)
+                    records.forEach { interval ->
                         writer.write("${interval.contig}\t${interval.start}\t${interval.end}\t${formatCall(interval.call)}\n")
                     }
                 }

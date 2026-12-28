@@ -33,6 +33,8 @@ import kotlin.math.ln
  *   treated as absent there.
  * @param pavDamping strength of the presence/absence correction, 0 (off) to 1 (a heterozygous
  *   state involving an absent founder ties with the corresponding homozygous state).
+ * @param outlierWeight δ: each position's emissions are mixed with their mean, `(1 - δ) E + δ mean(E)`,
+ *   which caps how far one position can push the path; see [GameteSetEmissionProbability]. 0 = off.
  * @param maxStoredBackPointers the most traceback entries one path holds at once. A path whose
  *   `positions x states` exceeds it is traced back in blocks from checkpoints, which gives the same
  *   path in about twice the time; see [traceBestPath]. Defaults to a quarter of the heap.
@@ -42,7 +44,8 @@ class ViterbiHMM(val inbreedingCoefficient: Double, val sameGameteProbability: D
                  val presenceTable: PresenceTable? = null,
                  val pavThreshold: Double = 0.02,
                  val pavDamping: Double = 1.0,
-                 val maxStoredBackPointers: Long = defaultBackPointerBudget()
+                 val maxStoredBackPointers: Long = defaultBackPointerBudget(),
+                 val outlierWeight: Double = 0.0
 ) {
     private val myLogger = LogManager.getLogger(ViterbiHMM::class.java)
 
@@ -66,6 +69,8 @@ class ViterbiHMM(val inbreedingCoefficient: Double, val sameGameteProbability: D
      * @param transitionLogsByPosition optional full log transition matrix for the step into each bin,
      *   as from [SelfingTransitions.logMatricesByDistance]; see [findDiploidStatePath].
      * @param initialLogProbabilities optional initial state log probabilities to go with it.
+     * @param mappabilityByPosition optional mappability per position, indexed by gamete index, for the
+     *   heterozygous shares of [GameteSetEmissionProbability]; replaces the presence/absence correction.
      * @return a list of (position, parent1 name, parent2 name) triples, one per bin, ordered by bin position.
      */
     fun findDiploidPath(contig: String,
@@ -75,9 +80,10 @@ class ViterbiHMM(val inbreedingCoefficient: Double, val sameGameteProbability: D
                         lnNoSwitchByPosition: DoubleArray? = null,
                         lnSwitchByPosition: DoubleArray? = null,
                         transitionLogsByPosition: ((positionIndex: Int) -> DoubleArray)? = null,
-                        initialLogProbabilities: DoubleArray? = null): List<Triple<Position, String, String>> =
+                        initialLogProbabilities: DoubleArray? = null,
+                        mappabilityByPosition: Map<Int, DoubleArray>? = null): List<Triple<Position, String, String>> =
         findDiploidPathWithLogProbability(contig, gameteIndexMap, readMap, likelyParentSet, lnNoSwitchByPosition,
-            lnSwitchByPosition, transitionLogsByPosition, initialLogProbabilities).first
+            lnSwitchByPosition, transitionLogsByPosition, initialLogProbabilities, mappabilityByPosition).first
 
     /**
      * [findDiploidPath], with the log probability of the path it returns, so a caller can compare models
@@ -90,11 +96,13 @@ class ViterbiHMM(val inbreedingCoefficient: Double, val sameGameteProbability: D
                         lnNoSwitchByPosition: DoubleArray? = null,
                         lnSwitchByPosition: DoubleArray? = null,
                         transitionLogsByPosition: ((positionIndex: Int) -> DoubleArray)? = null,
-                        initialLogProbabilities: DoubleArray? = null): Pair<List<Triple<Position, String, String>>, Double> {
+                        initialLogProbabilities: DoubleArray? = null,
+                        mappabilityByPosition: Map<Int, DoubleArray>? = null): Pair<List<Triple<Position, String, String>>, Double> {
 
         val nParents = likelyParentSet.size
         val emissionCalculator = GameteSetEmissionProbability(readMap, likelyParentSet, probCorrect,
-            presenceTable, contig, gameteIndexMap, binSize, pavThreshold, pavDamping)
+            if (mappabilityByPosition == null) presenceTable else null, contig, gameteIndexMap, binSize,
+            pavThreshold, pavDamping, mappabilityByPosition = mappabilityByPosition, outlierWeight = outlierWeight)
         val result = findDiploidStatePath(
             nParents,
             readMap.keys.size,

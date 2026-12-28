@@ -48,6 +48,19 @@ fun transitionLogsByDistance(
     probSwitch: Double,
     referenceDistance: Double,
     alternativeCount: Int
+): Pair<DoubleArray, DoubleArray> =
+    transitionLogsByDistance(DoubleArray(distances.size) { distances[it].toDouble() }, probSwitch, referenceDistance,
+        alternativeCount)
+
+/**
+ * [transitionLogsByDistance] for distances that need not be whole units, such as the distances between
+ * anchor interval midpoints of an [IntervalTable]. Distances are floored at one unit, as there.
+ */
+fun transitionLogsByDistance(
+    distances: DoubleArray,
+    probSwitch: Double,
+    referenceDistance: Double,
+    alternativeCount: Int
 ): Pair<DoubleArray, DoubleArray> {
     require(distances.isNotEmpty()) { "distances must hold one entry per position" }
     require(probSwitch > 0.0 && probSwitch < 1.0) { "prob-switch must be between 0 and 1 exclusive" }
@@ -60,7 +73,7 @@ fun transitionLogsByDistance(
     for (position in distances.indices) {
         // A step of zero -- two records at the same position -- must not be free to switch across,
         // so the distance is floored at one unit.
-        val distance = distances[position].coerceAtLeast(1).toDouble()
+        val distance = distances[position].coerceAtLeast(1.0)
         val exponent = -rate * distance
         lnNoSwitch[position] = exponent
         lnSwitch[position] = if (alternativeCount > 1) {
