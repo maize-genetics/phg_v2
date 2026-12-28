@@ -70,7 +70,7 @@ fun transitionLogsByDistance(
             ln(-expm1(exponent) / (alternativeCount - 1))
         } else {
             // Nowhere to switch to, so switching is impossible rather than free.
-            -1.0e6
+            LN_IMPOSSIBLE
         }
     }
     if (distances.size > 1) {

@@ -63,8 +63,6 @@ class SelfingTransitions(val generations: Int, val nParents: Int) {
         /** Largest founder set accepted: the recursion costs `nParents^4` per position. */
         const val MAX_PARENTS = 8
 
-        /** ln(0), floored like the other recursions so an impossible step is finite. */
-        private const val LN_ZERO = -1.0e6
 
         /** Biparental ordered genotypes, indexed `first * 2 + second` with A = 0 and B = 1.
          * These can represent a genotype at one locus or a two locus haplotype depending on context. */
@@ -299,7 +297,7 @@ class SelfingTransitions(val generations: Int, val nParents: Int) {
             for (to in 0 until 4) {
                 if (to == from) continue
                 leaving += transitions[from * 4 + to]
-                logs[from * 4 + to] = if (transitions[from * 4 + to] > 0.0) ln(transitions[from * 4 + to]) else LN_ZERO
+                logs[from * 4 + to] = if (transitions[from * 4 + to] > 0.0) ln(transitions[from * 4 + to]) else LN_IMPOSSIBLE
             }
             logs[from * 4 + from] = ln1p(-leaving)
         }
@@ -318,7 +316,7 @@ class SelfingTransitions(val generations: Int, val nParents: Int) {
         }
         for (cell in out.indices) {
             val index = biparentalIndex[cell]
-            out[cell] = if (index < 0) LN_ZERO else biparentalLogs[index] - lnShare[cell]
+            out[cell] = if (index < 0) LN_IMPOSSIBLE else biparentalLogs[index] - lnShare[cell]
         }
     }
 
