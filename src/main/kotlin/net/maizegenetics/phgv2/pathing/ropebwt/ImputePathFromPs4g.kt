@@ -27,6 +27,7 @@ import java.nio.file.Path
 import java.nio.file.Paths
 import kotlin.io.path.createDirectories
 import kotlin.io.path.exists
+import kotlin.math.roundToInt
 
 class ImputePathFromPs4g: CliktCommand(help = "Impute best haplotypes from a Ps4g file.") {
 
@@ -203,7 +204,6 @@ class ImputePathFromPs4g: CliktCommand(help = "Impute best haplotypes from a Ps4
 
         if (intervalTable.isNotBlank()) {
             require(File(intervalTable).exists()) { "--interval-table $intervalTable does not exist." }
-            if (crossType != null) throw UsageError("--cross-type is not yet supported with --interval-table.")
             if (expandBins) throw UsageError("--expand-bins does not apply with --interval-table.")
             loadedIntervalTable = IntervalTable(File(intervalTable))
             // The presence table is looked up by bin; union mappability shares do its job for intervals.
@@ -362,18 +362,26 @@ class ImputePathFromPs4g: CliktCommand(help = "Impute best haplotypes from a Ps4
                 check(readMapFromFile != null) { "read data for contig $contig was null for ${fileData.sampleName}" }
                 val readMapForContig = intervals?.completeReadMap(contig, readMapFromFile) ?: readMapFromFile
                 val startTime = System.nanoTime()
-                val (path, lnProbability) = if (intervals != null) {
-                    val (lnNoSwitch, lnSwitch) = transitionLogsByDistance(intervals.midpointDistances(contig),
-                        probSwitch, probSwitchDistance, parentSet.size)
-                    val mappability = if (inbreedingCoefficient == 0.0 && intervals.hasMappability)
-                        intervals.mappabilityByPosition(contig, gameteIndexMap) else null
-                    hmm.findDiploidPathWithLogProbability(contig, gameteIndexMap, readMapForContig, parentSet,
-                        lnNoSwitch, lnSwitch, mappabilityByPosition = mappability)
-                } else if (cross != null) {
+                // Union mappability shares replace one half for the reads that separate a heterozygous
+                // state's founders; a haploid path has no such states.
+                val mappability = if (intervals != null && inbreedingCoefficient == 0.0 && intervals.hasMappability)
+                    intervals.mappabilityByPosition(contig, gameteIndexMap) else null
+                val (path, lnProbability) = if (cross != null) {
+                    // Midpoint distances can end in a half base pair; the cross transitions are tabulated by
+                    // whole base pairs, so they are rounded.
+                    val distances = intervals?.midpointDistances(contig)?.let { midpoints ->
+                        IntArray(midpoints.size) { midpoints[it].roundToInt() }
+                    } ?: binDistances(readMapForContig.keys)
                     hmm.findDiploidPathWithLogProbability(contig, gameteIndexMap, readMapForContig, parentSet,
                         transitionLogsByPosition = cross.logMatricesByDistance(pairing!!,
-                            binDistances(readMapForContig.keys), probSwitch, probSwitchDistance),
-                        initialLogProbabilities = cross.initialLogProbabilities(pairing))
+                            distances, probSwitch, probSwitchDistance),
+                        initialLogProbabilities = cross.initialLogProbabilities(pairing),
+                        mappabilityByPosition = mappability)
+                } else if (intervals != null) {
+                    val (lnNoSwitch, lnSwitch) = transitionLogsByDistance(intervals.midpointDistances(contig),
+                        probSwitch, probSwitchDistance, parentSet.size)
+                    hmm.findDiploidPathWithLogProbability(contig, gameteIndexMap, readMapForContig, parentSet,
+                        lnNoSwitch, lnSwitch, mappabilityByPosition = mappability)
                 } else {
                     val (lnNoSwitch, lnSwitch) = binTransitions(readMapForContig.keys, parentSet.size)
                     hmm.findDiploidPathWithLogProbability(contig, gameteIndexMap,

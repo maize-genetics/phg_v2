@@ -208,6 +208,16 @@ class UnionImputationTest {
         assertEquals(setOf("Tzi8/Tzi8", "Ki3/Tzi8"), calls.values.toSet())
     }
 
+    /**
+     * The diploid fixture is an F2-like slice from Tzi8 and Ki3 sources, so an inbred cross with one generation of
+     * selfing must choose those two parents from the interval PS4G and give the same genotypes as the 24-founder path.
+     */
+    @Test
+    fun testDiploidFixtureInbredCross() {
+        val calls = imputeFixture("diploid", "--cross-type inbred --selfing-generations 1")
+        assertEquals(expectedCalls("diploid"), calls)
+    }
+
     @Test
     fun testIntervalTableOptionConflicts() {
         val presence = ImputePathFromPs4g().test(
@@ -215,12 +225,6 @@ class UnionImputationTest {
                     "--interval-table $FIXTURES/diploid/intervals_u.tsv --presence-file $FIXTURES/diploid/README.txt"
         )
         assertTrue(presence.statusCode != 0 && presence.stderr.contains("--presence-file"), presence.stderr)
-
-        val cross = ImputePathFromPs4g().test(
-            "--read-file $FIXTURES/diploid/sample.ps4g --output-dir $tempTestDir/conflict --path-type diploid " +
-                    "--interval-table $FIXTURES/diploid/intervals_u.tsv --cross-type inbred --selfing-generations 2"
-        )
-        assertTrue(cross.statusCode != 0 && cross.stderr.contains("--cross-type"), cross.stderr)
 
         val outlier = ImputePathFromPs4g().test(
             "--read-file $FIXTURES/diploid/sample.ps4g --output-dir $tempTestDir/conflict --outlier-weight 1.0"
