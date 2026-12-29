@@ -17,7 +17,8 @@ package net.maizegenetics.phgv2.pathing.ropebwt
  *
  * Two halves are stored per genotype, so a heterozygous call is preserved rather than collapsed. A
  * haploid call, or a homozygous diploid one, has both halves equal. [MISSING] marks a no-call: in both
- * halves when nothing was called, in the second half only for a half call such as `0/.`.
+ * halves when nothing was called, in the second half only for a half call such as `0/.`. [DELETED]
+ * marks an allele that deletes the site's base (`<DEL>` or `*`), in place of an allele index.
  *
  *     founderAlleles[(site * nFounders + founder) * 2 + half]
  *     sampleAlleles[sample][site * 2 + half]
@@ -119,6 +120,14 @@ class ContigSites(
 
         /** No call, for either a founder or a sample. */
         const val MISSING: Byte = -1
+
+        /**
+         * A called allele that removes the site's base: a symbolic `<DEL>` (or a subtype such as
+         * `<DEL:ME>`) or a spanning deletion `*`. It is a called allele, not a [MISSING] one, but a
+         * haplotype carrying it contributes no reads at the site, so the emission lets it be observed
+         * either as a called deletion or as nothing at all. See [VcfGenotypeEmissionProbability].
+         */
+        const val DELETED: Byte = -2
 
         /**
          * The most distinct alleles one site may carry. Allele indices are stored in a byte, and

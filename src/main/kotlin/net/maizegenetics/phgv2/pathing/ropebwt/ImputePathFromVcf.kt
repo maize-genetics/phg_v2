@@ -131,8 +131,13 @@ class ImputePathFromVcf : CliktCommand(help = "Impute founder paths for the samp
         .default(1)
         .validate { require(it > 0) { "threads must be positive" } }
 
+    val crossType by option(help = CROSS_TYPE_HELP).choice(*CrossType.NAMES.toTypedArray())
+
+    val selfingGenerations by option(help = SELFING_GENERATIONS_HELP).int()
+
     override fun run() {
         logCommand(this)
+        CrossType.validate(pathType, crossType, selfingGenerations)
         File(outPathDir).mkdirs()
         val result = imputeFounderPaths(File(toImputeVcf), File(panelVcf), parameters())
         logPairingCounts(result.counts, myLogger)
@@ -147,7 +152,9 @@ class ImputePathFromVcf : CliktCommand(help = "Impute founder paths for the samp
         probSwitchDistance = probSwitchDistance,
         contigsToUse = buildContigSet(contigsToUse),
         extendToContigEnds = extendToContigEnds,
-        threads = threads
+        threads = threads,
+        crossType = crossType,
+        selfingGenerations = selfingGenerations
     )
 
     /** Comma-separated list, or a file with one contig per line, or empty for all. */
@@ -180,7 +187,11 @@ data class VcfPathParameters(
     val probSwitchDistance: Double = 1_000_000.0,
     val contigsToUse: Set<String> = emptySet(),
     val extendToContigEnds: Boolean = false,
-    val threads: Int = 1
+    val threads: Int = 1,
+    /** `--cross-type`: null for the independent-haplotype model over all founders; see [CrossType]. */
+    val crossType: String? = null,
+    /** `--selfing-generations`, set exactly when [crossType] is. */
+    val selfingGenerations: Int? = null
 ) {
     /**
      * The inbreeding coefficient the path type implies: a haploid path is a diploid path at 1, where only
@@ -192,7 +203,7 @@ data class VcfPathParameters(
 
 /** A founder path per sample, with what the site pairing saw while producing it. */
 data class VcfPathResult(
-    val paths: Map<String, List<PathInterval<Pair<String, String>>>>,
+    val paths: Map<String, DiploidPath>,
     val counts: PairingCounts
 )
 
@@ -214,13 +225,14 @@ fun imputeFounderPaths(
     parameters: VcfPathParameters,
     logger: org.apache.logging.log4j.Logger = LogManager.getLogger("ImputeFounderPaths")
 ): VcfPathResult {
+    if (parameters.crossType != null) return imputeCrossPaths(toImputeVcf, panelVcf, parameters, logger)
     // A --threads larger than the sample count would only shrink each path's share of the budget, and
     // so start the blocked traceback sooner, with no more paths running at once.
     val nSamples = VCFFileReader(toImputeVcf, false).use { it.fileHeader.nGenotypeSamples }
     val concurrentPaths = minOf(parameters.threads, nSamples).coerceAtLeast(1)
     val hmm = ViterbiHMM(parameters.coefficient, 1.0 - parameters.probSwitch, parameters.probCorrect,
         maxStoredBackPointers = defaultBackPointerBudget(concurrentPaths))
-    val intervals = mutableMapOf<String, MutableList<PathInterval<Pair<String, String>>>>()
+    val intervals = mutableMapOf<String, MutableList<DiploidPathInterval>>()
 
     // Contig lengths, where the panel declares them, needed only by --extend-to-contig-ends. They are
     // optional in the VCF specification and real panels omit them.
@@ -305,7 +317,7 @@ fun logPairingCounts(counts: PairingCounts, logger: org.apache.logging.log4j.Log
 
 /** One BED per sample, named as `impute-path-from-ps4g` names them, so that `bed-to-vcf` reads either. */
 fun writeFounderPathBeds(
-    paths: Map<String, List<PathInterval<Pair<String, String>>>>,
+    paths: Map<String, DiploidPath>,
     outputDir: File,
     haploid: Boolean,
     logger: org.apache.logging.log4j.Logger
@@ -353,11 +365,11 @@ fun writeFounderPathBeds(
  * @param firstPosition the first position the path was inferred at, 1-based as a VCF carries it.
  */
 fun applyContigBounds(
-    intervals: List<PathInterval<Pair<String, String>>>,
+    intervals: DiploidPath,
     firstPosition: Int,
     contigLength: Int?,
     extendToContigEnds: Boolean
-): List<PathInterval<Pair<String, String>>> {
+): DiploidPath {
     if (intervals.isEmpty()) return intervals
     val bounded = intervals.toMutableList()
 

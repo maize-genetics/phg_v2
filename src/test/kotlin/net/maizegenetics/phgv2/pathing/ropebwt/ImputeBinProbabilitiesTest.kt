@@ -318,7 +318,7 @@ class ImputeBinProbabilitiesTest {
                 "--bin-size 100000 --prob-switch 0.2 --min-prob-ratio 0"
 
         val selfedDir = "$tempTestDir/selfingOut/"
-        val selfed = ImputeBinProbabilities().test("$common --output-dir $selfedDir --selfing-generations 5")
+        val selfed = ImputeBinProbabilities().test("$common --output-dir $selfedDir --cross-type inbred --selfing-generations 5")
         assertEquals(0, selfed.statusCode, "Command failed:\n${selfed.stderr}")
         val selfedRows = readProbabilityRows(File("$selfedDir/selfing_imputed_probabilities.txt"))
 
@@ -344,25 +344,69 @@ class ImputeBinProbabilitiesTest {
     }
 
     @Test
-    fun testSelfingGenerationsIsRefusedWhereItCannotApply() {
+    fun testCrossTypeIsRefusedWhereItCannotApply() {
         val keyFile = createBreakpointKeyFile("selfingRefused")
-        val base = "--path-keyfile $keyFile --output-dir $tempTestDir/selfingRefusedOut/ --selfing-generations 5"
+        val base = "--path-keyfile $keyFile --output-dir $tempTestDir/selfingRefusedOut/"
+        fun refused(options: String, message: String) {
+            val result = ImputeBinProbabilities().test("$base $options")
+            assertEquals(1, result.statusCode, options)
+            assertTrue(result.stderr.contains(message), "$options: ${result.stderr}")
+        }
+        refused("--impute-type haploid --cross-type inbred --selfing-generations 5", "diploid paths only")
+        // the earlier form, with no cross type, is refused
+        refused("--impute-type diploid --n-parents 2 --selfing-generations 5", "needs --cross-type")
+        refused("--impute-type diploid --cross-type inbred --selfing-generations 0", "at least 1")
+        refused("--impute-type diploid --cross-type inbred --selfing-generations 5 --n-parents 9",
+            "set it to 2, not 9")
+        // the file has two gametes, too few for a heterozygous cross
+        refused("--impute-type diploid --cross-type heterozygous --selfing-generations 0",
+            "needs 4 parent gametes, but the ps4g file has 2")
+    }
 
-        val haploid = ImputeBinProbabilities().test("$base --impute-type haploid --n-parents 2")
-        assertEquals(1, haploid.statusCode)
-        assertTrue(haploid.stderr.contains("diploid only"), haploid.stderr)
+    @Test
+    fun testHeterozygousCross() {
+        // A heterozygous F1 of P1 = (P1:0, P1:1) and P2 = (P2:0, P2:1): bins 1-20 are (P1:0, P2:0),
+        // bins 21-40 (P1:1, P2:0), bins 41-60 (P1:1, P2:1). Each parent's gametes are not adjacent in
+        // sorted order, so the right pairing has to be found.
+        val gametes = mapOf(
+            SampleGamete("P1", 0) to 0,
+            SampleGamete("P2", 0) to 1,
+            SampleGamete("P1", 1) to 2,
+            SampleGamete("P2", 1) to 3
+        )
+        val ps4gData = (1..60).flatMap { bin ->
+            val first = if (bin <= 20) 0 else 2
+            val second = if (bin <= 40) 1 else 3
+            listOf(PS4GData(listOf(first), Position("chr1", bin), 2), PS4GData(listOf(second), Position("chr1", bin), 2))
+        }
+        val ps4gFile = "$tempTestDir/hetF1.ps4g"
+        createPs4gFile(ps4gFile, gametes, ps4gData)
+        val keyFile = "$tempTestDir/hetF1Key.txt"
+        createKeyFile(keyFile, "hetF1", ps4gFile)
 
-        val allParents = ImputeBinProbabilities().test("$base --impute-type diploid")
-        assertEquals(1, allParents.statusCode)
-        assertTrue(allParents.stderr.contains("--n-parents = 0"), allParents.stderr)
+        val outputDir = "$tempTestDir/hetF1Out/"
+        val result = ImputeBinProbabilities().test("--path-keyfile $keyFile --output-dir $outputDir " +
+                "--impute-type diploid --cross-type heterozygous --selfing-generations 0 --prob-correct 0.99 " +
+                "--bin-size 100000 --prob-switch 0.04 --min-prob-ratio 0")
+        assertEquals(0, result.statusCode, "Command failed:\n${result.stderr}")
+        val rows = readProbabilityRows(File("$outputDir/hetF1_imputed_probabilities.txt"))
 
-        val tooMany = ImputeBinProbabilities().test("$base --impute-type diploid --n-parents 9")
-        assertEquals(1, tooMany.statusCode)
-        assertTrue(tooMany.stderr.contains("at most ${SelfingTransitions.MAX_PARENTS} parents"), tooMany.stderr)
+        // posteriors over the 16 ordered pairs, summing to one; a state with probability 0 is not written
+        rows.groupBy { it[1] }.forEach { (position, group) ->
+            assertTrue(group.size in 1..16, "position $position")
+            assertEquals(1.0, group.sumOf { it[3].toDouble() }, 1e-9, "position $position")
+        }
+        val top = topStateByPosition(rows)
+        for (bin in 1..20) assertEquals("(P1:0,P2:0)", top[(bin * 100000).toString()], "bin $bin")
+        for (bin in 21..40) assertEquals("(P1:1,P2:0)", top[(bin * 100000).toString()], "bin $bin")
+        for (bin in 41..60) assertEquals("(P1:1,P2:1)", top[(bin * 100000).toString()], "bin $bin")
 
-        val zero = ImputeBinProbabilities().test("$base --impute-type diploid --n-parents 2 --selfing-generations 0")
-        assertEquals(1, zero.statusCode)
-        assertTrue(zero.stderr.contains("at least 1"), zero.stderr)
+        // An F1 cannot carry both gametes of one parent, or P2's gamete first, under the right pairing.
+        val impossible = rows.filter { row ->
+            val (first, second) = row[2].removeSurrounding("(", ")").split(",")
+            !(first.startsWith("P1") && second.startsWith("P2"))
+        }.sumOf { it[3].toDouble() }
+        assertEquals(0.0, impossible, 1e-12)
     }
 
     @Test

@@ -134,6 +134,8 @@ class ImputeVcfFromVcfTest {
                     "--keep-sample-calls is not supported with --genotype-method posterior",
             "--genotype-method posterior --path-type haploid" to
                     "--genotype-method posterior supports --path-type diploid only",
+            "--genotype-method posterior --cross-type heterozygous --selfing-generations 0" to
+                    "--cross-type is not supported with --genotype-method posterior",
             "--genotype-method posterior --bed-dir ${File(dir, "beds").absolutePath}" to
                     "--bed-dir is not supported with --genotype-method posterior",
             "--write-genotype-probabilities" to

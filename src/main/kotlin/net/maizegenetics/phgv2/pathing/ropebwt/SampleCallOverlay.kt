@@ -28,7 +28,8 @@ import java.io.File
  *  - it is a **full call**: both alleles of a diploid genotype, or the one allele of a haploid one,
  *    which is written as homozygous, as the pairing reads it. A half call such as `0/.` is not used,
  *    since the missing half could be either allele.
- *  - every allele it calls is one the panel record carries, matched by its bases. Otherwise the call
+ *  - every allele it calls is one the panel record carries, matched by its bases, or by name for a
+ *    symbolic allele such as `<INS>` ([alleleKey]). Otherwise the call
  *    is counted in [SampleCallCounts.unmatchedAlleles] and the composed genotype is kept: the record
  *    has no way to write an allele it does not list.
  *
@@ -94,7 +95,7 @@ class SampleCallOverlay(sampleVcf: File, private val contigRank: Map<String, Int
             }
         }
         val sameRef = buffer.filter { it.reference.baseString == variant.reference.baseString }
-        return sameRef.firstOrNull { record -> record.alleles.all { variant.hasAlleleBases(it) } }
+        return sameRef.firstOrNull { record -> record.alleles.all { variant.carriesAllele(it) } }
             ?: sameRef.firstOrNull()
     }
 
@@ -111,7 +112,7 @@ class SampleCallOverlay(sampleVcf: File, private val contigRank: Map<String, Int
             called.isEmpty() || called.all { it.isNoCall } -> null
             called.any { it.isNoCall } -> { count.halfCalls++; null }
             else -> {
-                val mapped = called.map { allele -> variant.alleles.firstOrNull { it.baseString == allele.baseString } }
+                val mapped = called.map { allele -> variant.alleles.firstOrNull { alleleKey(it) == alleleKey(allele) } }
                 if (mapped.any { it == null }) { count.unmatchedAlleles++; null }
                 else if (mapped.size == 1) listOf(mapped[0]!!, mapped[0]!!) else mapped.map { it!! }
             }
@@ -131,10 +132,10 @@ class SampleCallOverlay(sampleVcf: File, private val contigRank: Map<String, Int
     }
 
     private fun sameGenotype(alleles: List<Allele>, otherAlleles: List<Allele>): Boolean =
-        alleles.map { it.baseString }.sorted() == otherAlleles.map { it.baseString }.sorted()
+        alleles.map(::alleleKey).sorted() == otherAlleles.map(::alleleKey).sorted()
 
-    private fun VariantContext.hasAlleleBases(allele: Allele) =
-        allele.isNoCall || alleles.any { it.baseString == allele.baseString }
+    private fun VariantContext.carriesAllele(allele: Allele) =
+        allele.isNoCall || alleles.any { alleleKey(it) == alleleKey(allele) }
 
     /** Moves the lookahead to the next record on a contig the panel has, checking the order. */
     private fun advance() {

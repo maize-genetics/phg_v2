@@ -197,7 +197,7 @@ class BedToVcf : CliktCommand(help = "Compose imputed founder paths (BED) into a
      * would land differently depending on whether it went through a file.
      */
     fun pathsFromIntervals(
-        paths: Map<String, List<PathInterval<Pair<String, String>>>>
+        paths: Map<String, DiploidPath>
     ): Map<String, FounderPath> = paths.mapValues { (_, intervals) ->
         val byContig = mutableMapOf<String, RangeMap<Int, Pair<String, String>>>()
         for (interval in intervals) {

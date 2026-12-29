@@ -461,8 +461,8 @@ class ImputePathFromPs4gTest {
 
         val outputDir = "$tempTestDir/selfingOut/"
         val result = ImputePathFromPs4g().test(
-            "--path-keyfile $keyFile --output-dir $outputDir --path-type diploid --selfing-generations 5 " +
-                    "--n-parents 2 --prob-correct 0.99"
+            "--path-keyfile $keyFile --output-dir $outputDir --path-type diploid --cross-type inbred " +
+                    "--selfing-generations 5 --n-parents 2 --prob-correct 0.99"
         )
         assertEquals(0, result.statusCode, "Command failed:\n${result.stderr}")
 
@@ -473,20 +473,63 @@ class ImputePathFromPs4gTest {
     }
 
     @Test
-    fun testSelfingGenerationsRefusedForHaploidPaths() {
+    fun testCrossTypeRefusedWhereItCannotApply() {
         val ps4gFile = createContigFilterPs4gFile("selfingHaploid.ps4g")
-        val result = ImputePathFromPs4g().test(
-            "--read-file $ps4gFile --output-dir $tempTestDir/selfingHaploidOut/ --path-type haploid " +
-                    "--selfing-generations 5"
-        )
-        assertNotEquals(0, result.statusCode)
-        assertTrue(result.stderr.contains("diploid only"), result.stderr)
+        val base = "--read-file $ps4gFile --output-dir $tempTestDir/selfingHaploidOut/"
+        fun refused(options: String, message: String) {
+            val result = ImputePathFromPs4g().test("$base $options")
+            assertNotEquals(0, result.statusCode, options)
+            assertTrue(result.stderr.contains(message), "$options: ${result.stderr}")
+        }
+        refused("--path-type haploid --cross-type inbred --selfing-generations 5", "diploid paths only")
+        // the earlier form, with no cross type, is refused
+        refused("--path-type diploid --n-parents 2 --selfing-generations 5", "needs --cross-type")
+        refused("--path-type diploid --cross-type inbred", "needs --selfing-generations")
+        refused("--path-type diploid --cross-type inbred --selfing-generations 0", "at least 1")
+        refused("--path-type diploid --cross-type heterozygous --selfing-generations -1", "at least 0")
+        refused("--path-type diploid --cross-type inbred --selfing-generations 5 --n-parents 3",
+            "set it to 2, not 3")
+        refused("--path-type diploid --cross-type heterozygous --selfing-generations 1 --n-parents 2",
+            "set it to 4, not 2")
+    }
 
-        val tooMany = ImputePathFromPs4g().test(
-            "--read-file $ps4gFile --output-dir $tempTestDir/selfingHaploidOut/ --path-type diploid " +
-                    "--selfing-generations 5 --n-parents ${SelfingTransitions.MAX_PARENTS + 1}"
+    /**
+     * A heterozygous F1 of P1 = (P1:0, P1:1) and P2 = (P2:0, P2:1), with reads from each haplotype: bins
+     * 1-20 are (P1:0, P2:0), bins 21-40 (P1:1, P2:0) after a crossover in P1, and bins 41-60 (P1:1, P2:1)
+     * after one in P2. Gametes are indexed so that each parent's two are not adjacent in sorted order,
+     * and the right pairing is not the first one tried. Returns the key file.
+     */
+    private fun createHeterozygousF1KeyFile(name: String): String {
+        val gametes = mapOf(
+            SampleGamete("P1", 0) to 0,
+            SampleGamete("P2", 0) to 1,
+            SampleGamete("P1", 1) to 2,
+            SampleGamete("P2", 1) to 3
         )
-        assertNotEquals(0, tooMany.statusCode)
+        val ps4gData = (1..60).flatMap { bin ->
+            val first = if (bin <= 20) 0 else 2
+            val second = if (bin <= 40) 1 else 3
+            listOf(PS4GData(listOf(first), Position("chr1", bin), 2), PS4GData(listOf(second), Position("chr1", bin), 2))
+        }
+        val ps4gFile = "$tempTestDir/$name.ps4g"
+        createPs4gFile(ps4gFile, gametes, ps4gData)
+        val keyFile = "$tempTestDir/${name}Key.txt"
+        createKeyFile(keyFile, name, ps4gFile)
+        return keyFile
+    }
+
+    @Test
+    fun testHeterozygousCrossFindsEachParentsCrossover() {
+        val keyFile = createHeterozygousF1KeyFile("hetF1")
+        val outputDir = "$tempTestDir/hetF1Out/"
+        val result = ImputePathFromPs4g().test(
+            "--path-keyfile $keyFile --output-dir $outputDir --path-type diploid --cross-type heterozygous " +
+                    "--selfing-generations 0 --prob-correct 0.99 --bin-size 100000 --prob-switch 0.04"
+        )
+        assertEquals(0, result.statusCode, "Command failed:\n${result.stderr}")
+
+        val calls = File("$outputDir/hetF1_imputed_path.bed").readLines().drop(1).map { it.split("\t").drop(3) }
+        assertEquals(listOf(listOf("P1:0", "P2:0"), listOf("P1:1", "P2:0"), listOf("P1:1", "P2:1")), calls)
     }
 
     @Test
