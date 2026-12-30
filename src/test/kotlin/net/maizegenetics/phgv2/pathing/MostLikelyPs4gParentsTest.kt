@@ -12,7 +12,6 @@ import kotlin.random.Random
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
-import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 @ExtendWith(TestExtension::class)
@@ -90,13 +89,41 @@ class MostLikelyPs4gParentsTest {
     }
 
     @Test
-    fun testAdditionalParentsAddedByDecreasingCount() {
+    fun testLaterParentsExplainReadsNoChosenParentHits() {
         val filename = writePs4gFile("threeParents", 4, complementaryParentLines())
         val parentFinder = MostLikelyPs4gParents(Ps4gFileReader(filename), setOf("chr1"))
 
-        //after 0 and 2 are chosen, gamete 1 has the highest remaining count, then gamete 3
-        assertEquals(setOf(0, 1, 2), parentFinder.bestParents(3))
-        assertEquals(setOf(0, 1, 2, 3), parentFinder.bestParents(4))
+        //after 0 and 2 are chosen, only gamete 3's read is unexplained, so gamete 3 is third even though gamete 1
+        //has the higher raw count
+        assertEquals(listOf(0, 2, 3), parentFinder.bestParents(3).toList())
+    }
+
+    @Test
+    fun testParentsAreFilledByRawCountOnceEveryReadIsExplained() {
+        val filename = writePs4gFile("fourParents", 4, complementaryParentLines())
+        val parentFinder = MostLikelyPs4gParents(Ps4gFileReader(filename), setOf("chr1"))
+
+        //0, 2 and 3 hit every read between them, so the fourth parent is the remaining gamete with the highest count
+        assertEquals(listOf(0, 2, 3, 1), parentFinder.bestParents(4).toList())
+    }
+
+    @Test
+    fun testMinorParentsBeatALookAlikeOfTheMainParents() {
+        //gametes 0 and 1 carry most of the genome and gametes 3 and 4 a little each, as in a four-way cross where two
+        //parents contribute only a few percent of a chromosome. Gamete 2 resembles both main parents, so its raw count
+        //(40) is far above the minor parents' (5 and 3), but every read it hits is already explained by 0 or 1.
+        val lines = listOf(
+            Ps4gLine(listOf(0, 2), "chr1", 100, 20),
+            Ps4gLine(listOf(1, 2), "chr1", 200, 20),
+            Ps4gLine(listOf(0), "chr1", 300, 30),
+            Ps4gLine(listOf(1), "chr1", 400, 28),
+            Ps4gLine(listOf(3), "chr1", 500, 5),
+            Ps4gLine(listOf(4), "chr1", 600, 3)
+        )
+        val filename = writePs4gFile("minorParents", 5, lines)
+        val parentFinder = MostLikelyPs4gParents(Ps4gFileReader(filename), setOf("chr1"))
+
+        assertEquals(listOf(0, 1, 3, 4), parentFinder.bestParents(4).toList())
     }
 
     @Test
@@ -205,37 +232,6 @@ class MostLikelyPs4gParentsTest {
     fun testGameteCountsFromEmptyGameteSets() {
         val parentFinder = parentFinderForHelpers("emptyCounts")
         assertEquals(emptyMap(), parentFinder.gameteCountsFromGameteSets(listOf()))
-    }
-
-    @Test
-    fun testBestParentFromFilteredGameteSets() {
-        val parentFinder = parentFinderForHelpers("filteredSets")
-        val gameteSets = listOf(
-            Ps4gGameteSet(intArrayOf(0, 1), 5),
-            Ps4gGameteSet(intArrayOf(2), 3),
-            Ps4gGameteSet(intArrayOf(0), 2)
-        )
-
-        //excluding gamete 0 discards the sets it appears in, leaving only gamete 2
-        assertEquals(2, parentFinder.bestParentFromFilteredGameteSets(gameteSets, 0))
-
-        //excluding gamete 2 leaves gamete 0 with 7 and gamete 1 with 5
-        assertEquals(0, parentFinder.bestParentFromFilteredGameteSets(gameteSets, 2))
-
-        //excluding a gamete that appears in no set filters nothing out
-        assertEquals(0, parentFinder.bestParentFromFilteredGameteSets(gameteSets, 9))
-    }
-
-    @Test
-    fun testBestParentFromFilteredGameteSetsReturnsNullWhenAllSetsExcluded() {
-        val parentFinder = parentFinderForHelpers("allFiltered")
-        val gameteSets = listOf(
-            Ps4gGameteSet(intArrayOf(0), 5),
-            Ps4gGameteSet(intArrayOf(0, 1), 3)
-        )
-
-        assertNull(parentFinder.bestParentFromFilteredGameteSets(gameteSets, 0))
-        assertNull(parentFinder.bestParentFromFilteredGameteSets(listOf(), 0))
     }
 
     @Test

@@ -1,14 +1,21 @@
 package net.maizegenetics.phgv2.pathing
 
 import net.maizegenetics.phgv2.pathing.ropebwt.Ps4gFileReader
+import org.apache.logging.log4j.LogManager
 
 /**
- * Given the read mappings in a PS4G file, finds the most likely parents (gametes) in a stepwise fashion.
- * The gamete hit by the most reads is selected as a likely parent. Then the subset of reads that do not hit that
- * parent is created, and the gamete with the most reads in that subset is added as the second likely parent. That
- * second step selects a parent complementary to the first, which is useful for diploid path finding where the two
- * parents are expected to cover different reads. Additional parents are added in order of decreasing read count
- * until numberOfParents have been chosen.
+ * Given the read mappings in a PS4G file, finds the most likely parents (gametes) in a stepwise fashion, as a greedy
+ * cover of the reads. The gamete hit by the most reads is chosen first. Each later parent is the gamete hit by the
+ * most reads that no parent chosen so far hits, so it explains the reads the chosen parents leave unexplained rather
+ * than duplicating them. This is the same rule `selectVcfParents` uses for genotypes.
+ *
+ * Counting the remaining reads, not every read, matters when a parent contributes only a small part of the genome.
+ * Most of a founder's raw count is reads it shares with the founders already chosen, so by raw count a founder that
+ * resembles the main parents outscores a true parent that carries only a few percent of the genome.
+ *
+ * Once the chosen parents hit every read, the remaining parents are filled in by decreasing raw count. A parent with
+ * few or no remaining reads of its own cannot be told apart from the other founders on these contigs; its remaining
+ * read count is logged so that such a choice can be recognized.
  *
  * Parents are identified by their gamete index, as used in the PS4G file. [Ps4gFileReader.gameteIndexMap] maps
  * those indices back to gamete names.
@@ -19,18 +26,20 @@ import net.maizegenetics.phgv2.pathing.ropebwt.Ps4gFileReader
  */
 class MostLikelyPs4gParents(val ps4gReader: Ps4gFileReader, val chromosomeSet: Set<String>) {
 
+    private val myLogger = LogManager.getLogger(MostLikelyPs4gParents::class.java)
+
     /**
-     * Returns the gamete indices of the [numberOfParents] most likely parents, using the read mappings for the
-     * contigs in [chromosomeSet].
+     * Returns the gamete indices of the [numberOfParents] most likely parents, in the order chosen, using the read
+     * mappings for the contigs in [chromosomeSet].
      *
      * @param numberOfParents the number of parents to choose. Must be greater than 1.
      * @throws IllegalArgumentException if [numberOfParents] is not greater than 1.
-     * @throws IllegalStateException if a contig in [chromosomeSet] is not in the PS4G file, or if the file does not
-     * contain mappings to enough distinct gametes to choose [numberOfParents] parents.
+     * @throws IllegalStateException if a contig in [chromosomeSet] is not in the PS4G file, if every read hits the
+     * first parent, or if the file does not contain mappings to enough distinct gametes to choose [numberOfParents]
+     * parents.
      */
     fun bestParents(numberOfParents: Int) : Set<Int> {
         require(numberOfParents > 1) {"Number of best parents must be greater than 1."}
-        val bestParentSet = mutableSetOf<Int>()
         val gameteSets = mutableListOf<Ps4gFileReader.Ps4gGameteSet>()
         for (contig in chromosomeSet) {
             val contigReadMap = ps4gReader.readMapForContig(contig)
@@ -39,54 +48,33 @@ class MostLikelyPs4gParents(val ps4gReader: Ps4gFileReader, val chromosomeSet: S
 
             gameteSets.addAll(contigReadMap.entries.flatMap { it.value })
         }
-        //1. count hits to each gamete
-        //2. choose parent with the highest count
-        //3. add parent to best parent list and remove from count map
 
-        val gameteCounts = gameteCountsFromGameteSets(gameteSets).toMutableMap()
-        val chosenParent =  gameteCounts.maxByOrNull { it.value }?.key
-        check(chosenParent != null) { "chosen Parent is null in MostLikelyParents." }
-        bestParentSet.add(chosenParent)
-        gameteCounts.remove(chosenParent)
+        val rawCounts = gameteCountsFromGameteSets(gameteSets)
+        val firstParent = rawCounts.maxByOrNull { it.value }?.key
+        check(firstParent != null) { "chosen Parent is null in MostLikelyParents." }
+        val bestParentSet = linkedSetOf(firstParent)
+        val remainingReadCounts = mutableListOf(rawCounts.getValue(firstParent))
 
-//        4. count # of reads hitting each parent, filtering out reads hitting chosen parent
-//        5. choose parent with the highest count
-//        6. add this parent to best parent list and remove it from gameteCounts
-        val nextParent = bestParentFromFilteredGameteSets(gameteSets, chosenParent)
-        check(nextParent != null) { "next Parent is null in MostLikelyParents." }
-        bestParentSet.add(nextParent)
-        gameteCounts.remove(nextParent)
+        // The second parent must explain some reads the first misses, or there is no diploid signal at all.
+        var remainingSets = gameteSets.filter { !it.gameteIndices.contains(firstParent) }
+        check(remainingSets.isNotEmpty()) { "next Parent is null in MostLikelyParents." }
 
-        //repeat process until enough parents have been chosen
         while (bestParentSet.size < numberOfParents) {
-            val highestCountParent = gameteCounts.maxByOrNull { it.value }?.key
-            check(highestCountParent != null) {"Could only choose ${bestParentSet.size} best parents."}
-            bestParentSet.add(highestCountParent)
-            gameteCounts.remove(highestCountParent)
-
-            if (bestParentSet.size < numberOfParents) {
-                val complimentParent = bestParentFromFilteredGameteSets(gameteSets, highestCountParent)
-                check(complimentParent != null) {"Could only choose ${bestParentSet.size} best parents."}
-                bestParentSet.add(complimentParent)
-                gameteCounts.remove(complimentParent)
-            }
-
+            val remainingCounts = gameteCountsFromGameteSets(remainingSets)
+            val nextParent = remainingCounts.maxByOrNull { it.value }?.key
+                ?: rawCounts.filterKeys { it !in bestParentSet }.maxByOrNull { it.value }?.key
+            check(nextParent != null) {"Could only choose ${bestParentSet.size} best parents."}
+            bestParentSet.add(nextParent)
+            remainingReadCounts.add(remainingCounts[nextParent] ?: 0)
+            remainingSets = remainingSets.filter { !it.gameteIndices.contains(nextParent) }
         }
 
+        val gameteNames = ps4gReader.gameteIndexMap()
+        myLogger.info("Parents chosen, with the reads each explains that earlier parents do not: " +
+                bestParentSet.zip(remainingReadCounts).joinToString(", ") { (parent, count) ->
+                    "${gameteNames[parent] ?: parent} $count"
+                } + " (of ${gameteSets.sumOf { it.count }})")
         return bestParentSet
-    }
-
-    /**
-     * Returns the gamete index hit by the most gamete sets in [gameteSets], after discarding every gamete set that
-     * also hits [excludedParent]. The result is the gamete that best complements [excludedParent], in the sense that
-     * it accounts for the most reads that [excludedParent] does not explain.
-     *
-     * @return the best complementary gamete index, or null if every gamete set hits [excludedParent].
-     */
-    fun bestParentFromFilteredGameteSets(gameteSets: List<Ps4gFileReader.Ps4gGameteSet>, excludedParent: Int): Int? {
-        val filteredGameteSets = gameteSets.filter { !it.gameteIndices.contains(excludedParent) }
-        val gameteCounts = gameteCountsFromGameteSets(filteredGameteSets)
-        return gameteCounts.maxByOrNull { it.value }?.key
     }
 
     /**
